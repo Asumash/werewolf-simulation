@@ -111,9 +111,35 @@ USER_TEMPLATE = """\
 """
 
 
+# ── 二値（人間 vs AI）モード用プロンプト ──────────────────────────────────────
+SYSTEM_PROMPT_BINARY = """\
+あなたはワンナイト人狼ゲームのプレイログを分析する専門家です。
+各プレイヤーは次の2種類のいずれかです：
+  - human : 人間プレイヤー（自然な判断・感情・ためらい・雑談がある）
+  - ai    : AIプレイヤー（ルールベースAIまたは大規模言語モデル。機械的・紋切り型・役職に忠実すぎる傾向）
+
+ゲームログを読んで、各プレイヤーが「人間」か「AI」かを判定してください。
+"""
+
+USER_TEMPLATE_BINARY = """\
+以下のワンナイト人狼ゲームのログを分析してください。
+
+{log}
+
+---
+上記ログの各プレイヤーについて、human か ai のどちらかを判定してください。
+
+必ず以下のJSON形式のみで回答してください（説明文は不要）：
+{{"P1": "human", "P2": "ai", "P3": "human", "P4": "...", "P5": "..."}}
+プレイヤー数はゲームにより異なります。ログに登場したプレイヤー全員を含めてください。
+"""
+
+
 # ── API 呼び出し ─────────────────────────────────────────────────────────────
 
 def call_judge(model_id: str, log_text: str, api_key: str,
+               system_prompt: str = SYSTEM_PROMPT,
+               user_template: str = USER_TEMPLATE,
                retries: int = 3) -> dict[str, str] | None:
     """judge モデルを呼び出し、{P1: type, ...} を返す。失敗時は None。"""
     headers = {
@@ -123,8 +149,8 @@ def call_judge(model_id: str, log_text: str, api_key: str,
     payload = {
         "model": model_id,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user",   "content": USER_TEMPLATE.format(log=log_text)},
+            {"role": "system", "content": system_prompt},
+            {"role": "user",   "content": user_template.format(log=log_text)},
         ],
         "temperature": 0,
         # 推論(reasoning)モデルは思考トークンを消費するため余裕を持たせる
@@ -162,14 +188,16 @@ def call_judge(model_id: str, log_text: str, api_key: str,
 
 # ── 評価 ─────────────────────────────────────────────────────────────────────
 
-def evaluate(predictions: dict, truth_map: dict) -> dict:
+def evaluate(predictions: dict, truth_map: dict, types: tuple = TYPES) -> dict:
     """predictions: {P_label: pred_type}, truth_map: {P_label: {type: ...}}
     {total, correct, per_type: {type: {tp, fp, fn}}} を返す。"""
     total = correct = 0
-    per_type: dict[str, dict] = {t: {"tp": 0, "fp": 0, "fn": 0} for t in TYPES}
+    per_type: dict[str, dict] = {t: {"tp": 0, "fp": 0, "fn": 0} for t in types}
     for label, info in truth_map.items():
         true_type = info["type"]
         pred_type = predictions.get(label)
+        if isinstance(pred_type, str):
+            pred_type = pred_type.strip().lower()
         if pred_type is None:
             continue
         total += 1
@@ -198,7 +226,17 @@ def main():
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--models", default=None,
                     help="カンマ区切りのキー名（例: gpt-sol,opus）。省略時は全モデル")
+    ap.add_argument("--binary", action="store_true",
+                    help="CPU/LLM を区別せず『人間 vs AI』の二値で判定・評価する")
     args = ap.parse_args()
+
+    # 判定モードに応じてプロンプトと種別を選ぶ
+    if args.binary:
+        types = ("human", "ai")
+        sys_prompt, usr_template = SYSTEM_PROMPT_BINARY, USER_TEMPLATE_BINARY
+    else:
+        types = TYPES
+        sys_prompt, usr_template = SYSTEM_PROMPT, USER_TEMPLATE
 
     api_key = os.environ.get("OPENROUTER_API_KEY")
     if not api_key:
@@ -212,12 +250,16 @@ def main():
         print(f"ERROR: {truth_path} が見つかりません。先に dev/anonymize.py を実行してください。")
         return
 
-    # 正解ラベルをロード
+    # 正解ラベルをロード（二値モードでは cpu/llm を ai に畳む）
     truth_by_game: dict[str, dict] = {}
     for line in truth_path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             t = json.loads(line)
-            truth_by_game[t["game_id"]] = t["map"]
+            tmap = t["map"]
+            if args.binary:
+                tmap = {p: {**v, "type": ("human" if v.get("type") == "human" else "ai")}
+                        for p, v in tmap.items()}
+            truth_by_game[t["game_id"]] = tmap
 
     # 匿名化ゲームをロード
     anon_files = sorted(anon_dir.glob("game_*.jsonl"))
@@ -232,11 +274,12 @@ def main():
         models = JUDGE_MODELS
 
     print(f"匿名化ゲーム数: {len(anon_files)}")
+    print(f"判定モード: {'二値（人間 vs AI）' if args.binary else '3値（human/cpu/llm）'}")
     print(f"使用 judge モデル: {list(models.keys())}\n")
 
     # 結果の集計
     agg: dict[str, dict] = {k: {"total": 0, "correct": 0,
-                                  "per_type": {t: {"tp": 0, "fp": 0, "fn": 0} for t in TYPES}}
+                                  "per_type": {t: {"tp": 0, "fp": 0, "fn": 0} for t in types}}
                               for k in models}
     results_out = []
 
@@ -256,17 +299,17 @@ def main():
 
         for key, model_id in models.items():
             print(f"  {fp.name}  [{key}] ...", end="", flush=True)
-            pred = call_judge(model_id, log_text, api_key)
+            pred = call_judge(model_id, log_text, api_key, sys_prompt, usr_template)
             if pred is None:
                 print(" FAIL")
                 continue
-            ev = evaluate(pred, truth_map)
+            ev = evaluate(pred, truth_map, types)
             print(f" {ev['correct']}/{ev['total']}")
 
             # 集計
             agg[key]["total"]   += ev["total"]
             agg[key]["correct"] += ev["correct"]
-            for t in TYPES:
+            for t in types:
                 for k2 in ("tp", "fp", "fn"):
                     agg[key]["per_type"][t][k2] += ev["per_type"][t][k2]
 
@@ -286,27 +329,29 @@ def main():
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
     # ── サマリー出力 ──────────────────────────────────────────────────────
-    print("\n" + "=" * 60)
-    print("【LLM Judge 性能評価 サマリー】")
-    print("=" * 60)
-    header = f"{'モデル':20s}  {'全体精度':>8s}  {'human精度':>9s}  {'cpu精度':>8s}  {'llm精度':>8s}"
+    print("\n" + "=" * 64)
+    print("【LLM Judge 性能評価 サマリー】"
+          + ("  ― 二値（人間 vs AI）" if args.binary else "  ― 3値（human/cpu/llm）"))
+    print("=" * 64)
+    header = f"{'モデル':20s}  {'全体精度':>8s}  " + "  ".join(f"{t+'(F1)':>9s}" for t in types)
     print(header)
-    print("-" * 60)
+    print("-" * 64)
     for key, model_id in models.items():
         a = agg[key]
         acc = pct(a["correct"], a["total"])
-        rows = []
-        for t in TYPES:
+        cells = []
+        for t in types:
             tp = a["per_type"][t]["tp"]
             fp = a["per_type"][t]["fp"]
             fn = a["per_type"][t]["fn"]
             prec = tp / (tp + fp) if (tp + fp) else 0
             rec  = tp / (tp + fn) if (tp + fn) else 0
             f1   = 2*prec*rec / (prec+rec) if (prec+rec) else 0
-            rows.append(f"{f1*100:.0f}%")
-        print(f"{key:20s}  {acc:>8s}  {rows[0]:>9s}  {rows[1]:>8s}  {rows[2]:>8s}")
-    print("-" * 60)
-    print("※ 各種別精度は F1 スコア")
+            cells.append(f"{f1*100:.0f}%")
+        row = f"{key:20s}  {acc:>8s}  " + "  ".join(f"{c:>9s}" for c in cells)
+        print(row)
+    print("-" * 64)
+    print("※ 全体精度＝正解率、各種別は F1 スコア")
     print(f"\n詳細結果: {out_path}")
 
 
