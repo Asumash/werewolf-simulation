@@ -30,6 +30,19 @@ def gen_code() -> str:
     return "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
 
 
+# ホストがロビーで選べるプレイヤーLLMのモデル（OpenRouter ID）。先頭が既定。
+# ※ web/static/index.html の LLM_MODELS と内容を一致させること。
+LLM_MODEL_CHOICES: list[dict] = [
+    {"id": "openai/gpt-4o-mini",         "label": "GPT-4o mini（既定・最安）"},
+    {"id": "openai/gpt-4o",              "label": "GPT-4o"},
+    {"id": "anthropic/claude-haiku-4.5", "label": "Claude Haiku 4.5"},
+    {"id": "openai/gpt-5.6-luna",        "label": "GPT-5.6 luna"},
+    {"id": "anthropic/claude-opus-4.5",  "label": "Claude Opus 4.5（最強・高コスト）"},
+]
+_ALLOWED_LLM_MODELS = {m["id"] for m in LLM_MODEL_CHOICES}
+_DEFAULT_LLM_MODEL = LLM_MODEL_CHOICES[0]["id"]
+
+
 class Room:
     def __init__(self, code: str, host: str):
         self.code = code
@@ -40,6 +53,7 @@ class Room:
         self.runner: AsyncGameRunner | None = None
         self.started = False
         self.llm_count = 0  # AI席のうち LLM にする人数（ホストが設定）
+        self.llm_model = _DEFAULT_LLM_MODEL  # LLM席に使うモデル（ホストが設定）
 
     async def broadcast(self, msg: dict):
         data = json.dumps(msg, ensure_ascii=False)
@@ -269,8 +283,22 @@ async def _handle_message(room: Room, player_name: str, msg: dict):
             await room.broadcast({
                 "type": "lobby_config",
                 "llm_count": room.llm_count,
+                "llm_model": room.llm_model,
                 "host": room.host,
             })
+
+    elif mtype == "set_llm_model":
+        # ホストのみ・開始前。LLM席に使うモデルを設定（許可リストのみ受理）
+        if player_name == room.host and not room.started:
+            m = msg.get("model", "")
+            if m in _ALLOWED_LLM_MODELS:
+                room.llm_model = m
+                await room.broadcast({
+                    "type": "lobby_config",
+                    "llm_count": room.llm_count,
+                    "llm_model": room.llm_model,
+                    "host": room.host,
+                })
 
     elif mtype == "night_action":
         player = room.human_players.get(player_name)
@@ -355,12 +383,13 @@ async def _run_game(room: Room):
 
     players = []
     room.human_players = {}
+    llm_set = set(llm_ids)  # LLM席の名前（"Aria"等）。名前prefixではなく集合で判定する
     for pid in all_ids:
         if pid in human_ids:
             p = HumanWSPlayer(pid)
             room.human_players[pid] = p
-        elif pid.startswith("LLM-"):
-            p = AsyncLLMPlayer(pid)
+        elif pid in llm_set:
+            p = AsyncLLMPlayer(pid, model=room.llm_model)
         else:
             p = RuleBasedCP(pid)
         players.append(p)

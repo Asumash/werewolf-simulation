@@ -429,6 +429,10 @@
       <div id="llm-config" class="hidden" style="text-align:center;margin:8px 0">
         <span class="muted" style="font-size:0.8rem">AI席のうち LLM の人数：</span>
         <span id="llm-count-btns"></span>
+        <div style="margin-top:6px">
+          <span class="muted" style="font-size:0.8rem">LLMモデル：</span>
+          <select id="llm-model-sel" onchange="setLlmModel(this.value)"></select>
+        </div>
       </div>
       <hr class="divider">
       <div id="host-btn-wrap">
@@ -529,6 +533,10 @@
     <div id="llm-config-pg" class="hidden" style="text-align:center;margin:8px 0">
       <span class="muted" style="font-size:0.8rem">AI席のうち LLM の人数：</span>
       <span id="llm-count-btns-pg"></span>
+      <div style="margin-top:6px">
+        <span class="muted" style="font-size:0.8rem">LLMモデル：</span>
+        <select id="llm-model-sel-pg" onchange="setLlmModel(this.value)"></select>
+      </div>
     </div>
 
     <hr class="divider">
@@ -660,6 +668,7 @@ const G = {
   replyTo: null,  // {player, text} or null
   _spectators: {},  // name → true（観戦者セット）
   llmCount: 0,
+  llmModel: 'openai/gpt-4o-mini',  // LLM席に使うモデル（ホストが設定）
   aiSlots: 0,
   typingSet: new Set(),
   typingTimers: {},
@@ -796,6 +805,23 @@ function renderAiInfo() {
            : '5人揃いました';
 }
 
+// ホストが選べるプレイヤーLLMモデル。※ server.py の LLM_MODEL_CHOICES と一致させること。
+const LLM_MODELS = [
+  { id: 'openai/gpt-4o-mini',         label: 'GPT-4o mini（既定・最安）' },
+  { id: 'openai/gpt-4o',              label: 'GPT-4o' },
+  { id: 'anthropic/claude-haiku-4.5', label: 'Claude Haiku 4.5' },
+  { id: 'openai/gpt-5.6-luna',        label: 'GPT-5.6 luna' },
+  { id: 'anthropic/claude-opus-4.5',  label: 'Claude Opus 4.5（最強・高コスト）' },
+];
+
+function populateModelSel(sel) {
+  if (!sel) return;
+  sel.innerHTML = LLM_MODELS.map(m =>
+    `<option value="${m.id}"${m.id === G.llmModel ? ' selected' : ''}>${m.label}</option>`
+  ).join('');
+  sel.value = G.llmModel;
+}
+
 function renderLlmButtons() {
   const wrap = document.getElementById('llm-count-btns');
   let html = '';
@@ -805,14 +831,20 @@ function renderLlmButtons() {
               onclick="setLlmCount(${n})">${n}</button>`;
   }
   wrap.innerHTML = html;
+  populateModelSel(document.getElementById('llm-model-sel'));
 }
 
 function setLlmCount(n) { send({ type: 'set_llm_count', count: n }); }
+function setLlmModel(v) { G.llmModel = v; send({ type: 'set_llm_model', model: v }); }
 
 function onLobbyConfig(msg) {
   G.llmCount = msg.llm_count;
+  if (msg.llm_model) G.llmModel = msg.llm_model;
   renderAiInfo();
   if (G.myName === G.host && G.aiSlots > 0) renderLlmButtons();
+  // 選択状態を両ロビーのセレクトに反映
+  populateModelSel(document.getElementById('llm-model-sel'));
+  populateModelSel(document.getElementById('llm-model-sel-pg'));
 }
 
 function openRules()  { document.getElementById('rules-modal').classList.remove('hidden'); }
@@ -1398,6 +1430,7 @@ function _renderPGLobby(players, spectators) {
           wrap.appendChild(b);
         }
       }
+      populateModelSel(document.getElementById('llm-model-sel-pg'));
     }
   }
 
