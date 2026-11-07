@@ -39,17 +39,20 @@ ROLE_LIST = [
 VILLAGE = {Role.VILLAGER, Role.SEER, Role.ROBBER}
 
 
-def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = None):
+def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = None,
+                  rules_only: bool = False, asymmetric: bool = False):
     """先頭 n_llm 席を LLM に。models のモデルを席ごとに循環割り当て
     （モデル比較用）。models が1つなら全LLM席が同一モデル。
-    few_shot を渡すと LLM の口調模倣用の人間発言例として注入する。"""
+    few_shot を渡すと LLM の口調模倣用の人間発言例として注入する。
+    rules_only=True で戦略指示を外す。asymmetric=True で人狼だけ立ち回り指示を残す。"""
     players = []
     li = ci = 0
     for i in range(5):
         if i < n_llm:
             model = models[li % len(models)]
             li += 1
-            players.append(LLMPlayer(f"LLM-{li}", model=model, few_shot=few_shot))
+            players.append(LLMPlayer(f"LLM-{li}", model=model, few_shot=few_shot,
+                                     rules_only=rules_only, asymmetric=asymmetric))
         else:
             ci += 1
             players.append(RuleBasedCP(f"CPU-{ci}"))
@@ -86,6 +89,10 @@ def main():
     ap.add_argument("--out", default="data/", help="記録の出力先")
     ap.add_argument("--fewshot", default="",
                     help="few-shotバンク(JSON)のパス。LLMに人間の発言例を注入する")
+    ap.add_argument("--rules-only", action="store_true",
+                    help="発言プロンプトから直接的な戦略指示を外し、ルールのみで対戦させる")
+    ap.add_argument("--asymmetric", action="store_true",
+                    help="非対称プロンプト：人狼だけ立ち回り指示を残し、他は指示なし")
     args = ap.parse_args()
 
     n_llm = max(0, min(5, args.llm))
@@ -97,7 +104,14 @@ def main():
         print("✗ LLM席を使うには OPENROUTER_API_KEY が必要です（.env に設定）。")
         sys.exit(1)
     if n_llm > 0:
-        print(f"⚠ LLM {n_llm}席 × {args.games}ゲーム = API呼び出しが発生します（コスト注意）。\n")
+        if args.asymmetric:
+            mode = "非対称（人狼のみ立ち回り指示）"
+        elif args.rules_only:
+            mode = "ルールのみ（戦略指示なし）"
+        else:
+            mode = "通常（戦略指示あり）"
+        print(f"⚠ LLM {n_llm}席 × {args.games}ゲーム = API呼び出しが発生します（コスト注意）。")
+        print(f"  プロンプト条件: {mode}\n")
 
     recorder = GameRecorder(output_dir=args.out)
 
@@ -107,7 +121,8 @@ def main():
     llm_errors = 0
 
     for g in range(args.games):
-        players = build_players(n_llm, models, few_shot=few_shot)
+        players = build_players(n_llm, models, few_shot=few_shot,
+                                rules_only=args.rules_only, asymmetric=args.asymmetric)
         ids = [p.player_id for p in players]
         state = GameState(player_ids=ids)
         state.setup(ROLE_LIST)

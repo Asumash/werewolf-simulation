@@ -97,9 +97,52 @@ def _wolf_directive(player_id: str, state: GameState) -> str:
 
 def build_statement_prompt(player_id: str, state: GameState,
                            hint: str = "", style: str = "",
-                           examples: list[str] | None = None) -> str:
+                           examples: list[str] | None = None,
+                           rules_only: bool = False,
+                           asymmetric: bool = False) -> str:
     others = [p for p in state.player_ids if p != player_id]
     hint_line = f"\n【状況】{hint}\n" if hint else ""
+
+    # 直接的な戦略指示を原則与えない2条件：
+    #   rules_only  … ルール＋自分の情報＋議論ログ＋出力形式のみ（指示ゼロ）
+    #   asymmetric … 上記に加え、人狼のときだけ立ち回り指示を与える
+    #                （強制CO・話し方コーチング等は与えない。役割別分析の知見に基づく）
+    if rules_only or asymmetric:
+        co_block = ""
+        if asymmetric:
+            wd = _wolf_directive(player_id, state)
+            if wd:
+                co_block = f"\n{wd}\n"
+        return f"""{_RULES}
+
+あなたはプレイヤー「{player_id}」。他プレイヤー: {others}
+{_own_info(player_id, state)}
+
+【これまでの議論】
+{_log_text(state, player_id)}
+{hint_line}{co_block}
+いま議論で発言します。1つだけ発言し、その「行動タグ」も付けてください。
+
+行動タグ intent は次から1つ:
+- "seer_result"  : 占い結果をCO（target=占った相手, result="人狼"または"村人陣営"）
+- "robber_result": 怪盗の交換結果をCO（target=交換相手, result=交換後の役職）
+- "suspect"      : 誰かを疑う（target=対象）
+- "vote_suggest" : 投票を誘導（target=対象）
+- "contradict"   : 誰かの主張が矛盾していると指摘（target=対象, basis=矛盾の根拠にした相手のリスト）
+- "vouch"        : 誰かを信頼・擁護（target=対象）
+- "ask"          : 誰かに質問（target=対象）
+- "none"         : 上記以外の通常発言
+
+JSONのみで返答（他の文字は不要）:
+{{
+  "statement": "発言",
+  "intent": "上記のいずれか",
+  "target": "対象のplayer_id（不要なら空文字）",
+  "result": "seer_result/robber_result のときのみ（他は空文字）",
+  "basis": ["contradictの根拠にしたplayer_id", "..."],
+  "reasoning": "なぜその発言をしたか（内部思考）"
+}}"""
+
     style_line = f"- あなたの口調: {style}\n" if style else ""
     # few-shot: 人間プレイヤーの発言例（口調の模倣用）
     ex_block = ""

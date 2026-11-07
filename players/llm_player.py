@@ -58,10 +58,16 @@ class LLMPlayer(PlayerInterface):
         temperature: float = 0.7,
         timeout: float = 30.0,
         few_shot: list[str] | None = None,
+        rules_only: bool = False,
+        asymmetric: bool = False,
     ):
         super().__init__(player_id)
         # 人間の発言例（few-shot）。口調の模倣に使う。
         self.few_shot = few_shot or None
+        # ルールのみ条件：発言プロンプトから直接的な戦略指示を外す
+        self.rules_only = rules_only
+        # 非対称条件：人狼のときだけ立ち回り指示を残す（他は指示なし）
+        self.asymmetric = asymmetric
         self.base_url = (base_url or os.environ.get("OPENROUTER_BASE_URL")
                          or self.DEFAULT_BASE_URL).rstrip("/")
         self.model = (model or os.environ.get("OPENROUTER_MODEL")
@@ -88,7 +94,9 @@ class LLMPlayer(PlayerInterface):
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": self.temperature,
-            "max_tokens": 500,
+            # 推論(reasoning)モデルは思考トークンを消費するため余裕を持たせる
+            # （小さいと content が空で返り、フォールバックに落ちてしまう）
+            "max_tokens": 2000,
         }).encode("utf-8")
         req = urllib.request.Request(
             f"{self.base_url}/chat/completions",
@@ -104,7 +112,9 @@ class LLMPlayer(PlayerInterface):
         )
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        return data["choices"][0]["message"]["content"]
+        msg = data["choices"][0]["message"]
+        # 推論モデルは content が空で reasoning 側に本文が出ることがあるので両方見る
+        return (msg.get("content") or msg.get("reasoning") or "")
 
     @staticmethod
     def _extract_json(text: str) -> dict:
@@ -164,7 +174,9 @@ class LLMPlayer(PlayerInterface):
     def make_statement(self, state: GameState) -> tuple[str, str]:
         try:
             data = self._call_json(
-                build_statement_prompt(self.player_id, state, examples=self.few_shot))
+                build_statement_prompt(self.player_id, state, examples=self.few_shot,
+                                       rules_only=self.rules_only,
+                                       asymmetric=self.asymmetric))
         except Exception as e:
             self.errors.append(f"statement: {e}")
             return "少し様子を見ます。", "API失敗のためフォールバック"
@@ -292,7 +304,9 @@ class AsyncLLMPlayer(LLMPlayer):
         try:
             data = await self._call_json_async(
                 build_statement_prompt(self.player_id, state, hint=hint,
-                                       style=self.style, examples=self.few_shot)
+                                       style=self.style, examples=self.few_shot,
+                                       rules_only=self.rules_only,
+                                       asymmetric=self.asymmetric)
             )
         except Exception as e:
             self.errors.append(f"statement: {e}")
