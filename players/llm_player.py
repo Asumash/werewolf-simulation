@@ -60,6 +60,7 @@ class LLMPlayer(PlayerInterface):
         few_shot: list[str] | None = None,
         rules_only: bool = False,
         asymmetric: bool = False,
+        past_logs: str = "",
     ):
         super().__init__(player_id)
         # 人間の発言例（few-shot）。口調の模倣に使う。
@@ -68,6 +69,8 @@ class LLMPlayer(PlayerInterface):
         self.rules_only = rules_only
         # 非対称条件：人狼のときだけ立ち回り指示を残す（他は指示なし）
         self.asymmetric = asymmetric
+        # 過去ログ（インコンテキスト経験）。整形済みテキスト。空なら不使用。
+        self.past_logs = past_logs or ""
         self.base_url = (base_url or os.environ.get("OPENROUTER_BASE_URL")
                          or self.DEFAULT_BASE_URL).rstrip("/")
         self.model = (model or os.environ.get("OPENROUTER_MODEL")
@@ -176,7 +179,8 @@ class LLMPlayer(PlayerInterface):
             data = self._call_json(
                 build_statement_prompt(self.player_id, state, examples=self.few_shot,
                                        rules_only=self.rules_only,
-                                       asymmetric=self.asymmetric))
+                                       asymmetric=self.asymmetric,
+                                       past_logs=self.past_logs))
         except Exception as e:
             self.errors.append(f"statement: {e}")
             return "少し様子を見ます。", "API失敗のためフォールバック"
@@ -306,7 +310,8 @@ class AsyncLLMPlayer(LLMPlayer):
                 build_statement_prompt(self.player_id, state, hint=hint,
                                        style=self.style, examples=self.few_shot,
                                        rules_only=self.rules_only,
-                                       asymmetric=self.asymmetric)
+                                       asymmetric=self.asymmetric,
+                                       past_logs=self.past_logs)
             )
         except Exception as e:
             self.errors.append(f"statement: {e}")

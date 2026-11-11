@@ -16,6 +16,7 @@ import argparse
 import contextlib
 import io
 import os
+import random
 import sys
 from collections import Counter
 
@@ -40,19 +41,37 @@ VILLAGE = {Role.VILLAGER, Role.SEER, Role.ROBBER}
 
 
 def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = None,
-                  rules_only: bool = False, asymmetric: bool = False):
+                  rules_only: bool = False, asymmetric: bool = False,
+                  past_logs: str = "", past_logs_for: str = "",
+                  past_logs_seats: int = 0):
     """先頭 n_llm 席を LLM に。models のモデルを席ごとに循環割り当て
     （モデル比較用）。models が1つなら全LLM席が同一モデル。
     few_shot を渡すと LLM の口調模倣用の人間発言例として注入する。
-    rules_only=True で戦略指示を外す。asymmetric=True で人狼だけ立ち回り指示を残す。"""
+    rules_only=True で戦略指示を外す。asymmetric=True で人狼だけ立ち回り指示を残す。
+    過去ログ注入の対象席の決め方（past_logs が非空のときのみ有効）:
+      - past_logs_seats>0 … 毎回ランダムに past_logs_seats 席を選んで注入
+        （全席同一モデルでの『同一試合内 ログ有/無』比較用。席順の交絡を除く）
+      - それ以外は past_logs_for（モデル名一致の席。空なら全LLM席）。"""
+    chosen = set()
+    if past_logs and past_logs_seats > 0 and n_llm > 0:
+        k = min(past_logs_seats, n_llm)
+        chosen = set(random.sample(range(n_llm), k))  # LLM席の 0-based index
     players = []
     li = ci = 0
     for i in range(5):
         if i < n_llm:
             model = models[li % len(models)]
+            idx = li  # この席のLLM内インデックス（0-based）
             li += 1
+            if not past_logs:
+                pl = ""
+            elif past_logs_seats > 0:
+                pl = past_logs if idx in chosen else ""
+            else:
+                pl = past_logs if (not past_logs_for or model == past_logs_for) else ""
             players.append(LLMPlayer(f"LLM-{li}", model=model, few_shot=few_shot,
-                                     rules_only=rules_only, asymmetric=asymmetric))
+                                     rules_only=rules_only, asymmetric=asymmetric,
+                                     past_logs=pl))
         else:
             ci += 1
             players.append(RuleBasedCP(f"CPU-{ci}"))
@@ -93,6 +112,15 @@ def main():
                     help="発言プロンプトから直接的な戦略指示を外し、ルールのみで対戦させる")
     ap.add_argument("--asymmetric", action="store_true",
                     help="非対称プロンプト：人狼だけ立ち回り指示を残し、他は指示なし")
+    ap.add_argument("--past-logs-dir", default="",
+                    help="過去ログ注入：この dir の直近N試合を発言プロンプトに挿入する")
+    ap.add_argument("--past-logs-n", type=int, default=3,
+                    help="注入する過去試合数（直近から）")
+    ap.add_argument("--past-logs-for", default="",
+                    help="過去ログを注入するモデル（このモデルの席だけ注入。空なら全LLM席）")
+    ap.add_argument("--past-logs-seats", type=int, default=0,
+                    help="過去ログを毎回ランダムに注入するLLM席数（>0でモデル指定より優先。"
+                         "全席同一モデルでの『同一試合内 ログ有/無』比較用）")
     args = ap.parse_args()
 
     n_llm = max(0, min(5, args.llm))
@@ -100,6 +128,16 @@ def main():
     few_shot = _load_fewshot(args.fewshot)
     if few_shot:
         print(f"few-shot例を {len(few_shot)} 件 注入します。\n")
+    past_logs = ""
+    if args.past_logs_dir:
+        from dev.past_logs import render_past_logs
+        past_logs = render_past_logs(args.past_logs_dir, args.past_logs_n)
+        if args.past_logs_seats > 0:
+            tgt = f"毎試合ランダム {args.past_logs_seats} 席"
+        else:
+            tgt = args.past_logs_for or "全LLM席"
+        print(f"過去ログ注入: {args.past_logs_dir} の直近 {args.past_logs_n} 試合 "
+              f"→ {tgt}（{len(past_logs)} 文字）\n")
     if n_llm > 0 and not os.environ.get("OPENROUTER_API_KEY"):
         print("✗ LLM席を使うには OPENROUTER_API_KEY が必要です（.env に設定）。")
         sys.exit(1)
@@ -122,7 +160,9 @@ def main():
 
     for g in range(args.games):
         players = build_players(n_llm, models, few_shot=few_shot,
-                                rules_only=args.rules_only, asymmetric=args.asymmetric)
+                                rules_only=args.rules_only, asymmetric=args.asymmetric,
+                                past_logs=past_logs, past_logs_for=args.past_logs_for,
+                                past_logs_seats=args.past_logs_seats)
         ids = [p.player_id for p in players]
         state = GameState(player_ids=ids)
         state.setup(ROLE_LIST)

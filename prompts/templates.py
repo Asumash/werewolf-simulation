@@ -99,9 +99,12 @@ def build_statement_prompt(player_id: str, state: GameState,
                            hint: str = "", style: str = "",
                            examples: list[str] | None = None,
                            rules_only: bool = False,
-                           asymmetric: bool = False) -> str:
+                           asymmetric: bool = False,
+                           past_logs: str = "") -> str:
     others = [p for p in state.player_ids if p != player_id]
     hint_line = f"\n【状況】{hint}\n" if hint else ""
+    # 過去ログ（インコンテキスト経験）。与えられたときだけ挿入する。
+    past_block = f"\n{past_logs}\n" if past_logs else ""
 
     # 直接的な戦略指示を原則与えない2条件：
     #   rules_only  … ルール＋自分の情報＋議論ログ＋出力形式のみ（指示ゼロ）
@@ -117,7 +120,7 @@ def build_statement_prompt(player_id: str, state: GameState,
 
 あなたはプレイヤー「{player_id}」。他プレイヤー: {others}
 {_own_info(player_id, state)}
-
+{past_block}
 【これまでの議論】
 {_log_text(state, player_id)}
 {hint_line}{co_block}
@@ -156,7 +159,7 @@ JSONのみで返答（他の文字は不要）:
 
 あなたはプレイヤー「{player_id}」。他プレイヤー: {others}
 {_own_info(player_id, state)}
-
+{past_block}
 【これまでの議論】
 {_log_text(state, player_id)}
 {hint_line}{co_block}

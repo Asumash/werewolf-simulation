@@ -58,6 +58,8 @@ class GameRecorder:
             pid: {
                 "type": player_type(p),
                 "model": getattr(p, "model", None),
+                # 過去ログ（インコンテキスト経験）を注入された席か（実験用）
+                "past_logs": bool(getattr(p, "past_logs", "")),
             }
             for pid, p in players.items()
         }
