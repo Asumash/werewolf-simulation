@@ -112,6 +112,8 @@ class GameRecorder:
                 "target": getattr(turn, "target", "") or "",
                 "result": getattr(turn, "result", "") or "",
                 "basis": getattr(turn, "basis", []) or [],
+                # 発話タイミング実験：この発言が選ばれたラウンドの各者の入札(urge)
+                "bids": getattr(turn, "bids", {}) or {},
                 "reasoning": turn.reasoning,
                 "is_lie": turn.is_lie,
                 "knowledge": state.knowledge[pid],

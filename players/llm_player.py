@@ -10,6 +10,7 @@ from players.base import PlayerInterface
 from engine.game_state import GameState, Role
 from prompts.templates import (
     build_night_prompt, build_statement_prompt, build_vote_prompt,
+    build_bid_prompt,
 )
 
 # 有効な intent（LLM 出力のサニタイズ用）
@@ -60,6 +61,9 @@ class LLMPlayer(PlayerInterface):
         few_shot: list[str] | None = None,
         rules_only: bool = False,
         asymmetric: bool = False,
+        style_only: bool = False,
+        strategy_only: bool = False,
+        drop_co_nudge: bool = False,
         past_logs: str = "",
     ):
         super().__init__(player_id)
@@ -69,6 +73,12 @@ class LLMPlayer(PlayerInterface):
         self.rules_only = rules_only
         # 非対称条件：人狼のときだけ立ち回り指示を残す（他は指示なし）
         self.asymmetric = asymmetric
+        # 話し方のみ条件：話し方コーチングは残し、戦略指示（強制CO・人狼立ち回り）を外す
+        self.style_only = style_only
+        # 行動指示のみ条件：戦略指示（強制CO・人狼立ち回り）は残し、話し方コーチングを外す
+        self.strategy_only = strategy_only
+        # 話し方コーチングの4番目（CO促し）を外す（純粋な話し方だけにする）
+        self.drop_co_nudge = drop_co_nudge
         # 過去ログ（インコンテキスト経験）。整形済みテキスト。空なら不使用。
         self.past_logs = past_logs or ""
         self.base_url = (base_url or os.environ.get("OPENROUTER_BASE_URL")
@@ -172,6 +182,28 @@ class LLMPlayer(PlayerInterface):
         my = sum(1 for t in state.discussion_log if t.player_id == self.player_id)
         return 2.0 if my == 0 else max(0.3, 1.5 * (0.6 ** my))
 
+    # ---------- 発話タイミング入札（LLM が自分で決める）----------
+
+    def bid(self, state: GameState, since_my_last: float = 0.0,
+            since_any: float = 0.0) -> tuple[float, str]:
+        """『今この瞬間どれだけ発言したいか』を LLM 自身に 0〜10 で決めさせる。
+        議論ログが変わらない限り直近の入札をキャッシュして無駄な API 呼び出しを避ける。"""
+        log_len = len(state.discussion_log)
+        cached = getattr(self, "_bid_cache", None)
+        if cached is not None and cached[0] == log_len:
+            return cached[1], cached[2]
+        try:
+            data = self._call_json(
+                build_bid_prompt(self.player_id, state, since_my_last, since_any))
+            urge = float(data.get("urge", 1.0))
+            reason = str(data.get("reason", "")).strip()
+        except Exception as e:
+            self.errors.append(f"bid: {e}")
+            urge, reason = self.get_urgency_score(state), "fallback"
+        urge = max(0.0, min(10.0, urge))
+        self._bid_cache = (log_len, urge, reason)
+        return urge, reason
+
     # ---------- 発言生成 ----------
 
     def make_statement(self, state: GameState) -> tuple[str, str]:
@@ -180,6 +212,9 @@ class LLMPlayer(PlayerInterface):
                 build_statement_prompt(self.player_id, state, examples=self.few_shot,
                                        rules_only=self.rules_only,
                                        asymmetric=self.asymmetric,
+                                       style_only=self.style_only,
+                                       strategy_only=self.strategy_only,
+                                       drop_co_nudge=self.drop_co_nudge,
                                        past_logs=self.past_logs))
         except Exception as e:
             self.errors.append(f"statement: {e}")
@@ -282,6 +317,27 @@ class AsyncLLMPlayer(LLMPlayer):
             return 1.3, "fill"
         return max(0.4, 1.5 * (0.6 ** my)), "base"
 
+    # ── 発話タイミング入札（非同期・LLM が決める）──
+    async def bid_async(self, state: GameState, since_my_last: float = 0.0,
+                        since_any: float = 0.0) -> tuple[float, str]:
+        """speak_urge の LLM 版。対人リアルタイムでは「新しい発言が出た時」だけ
+        呼び、同じログに対する入札はキャッシュで使い回してコストを抑える。"""
+        log_len = len(state.discussion_log)
+        cached = getattr(self, "_bid_cache", None)
+        if cached is not None and cached[0] == log_len:
+            return cached[1], cached[2]
+        try:
+            data = await self._call_json_async(
+                build_bid_prompt(self.player_id, state, since_my_last, since_any))
+            urge = float(data.get("urge", 1.0))
+            reason = str(data.get("reason", "")).strip()
+        except Exception as e:
+            self.errors.append(f"bid: {e}")
+            urge, reason = 1.0, "fallback"
+        urge = max(0.0, min(10.0, urge))
+        self._bid_cache = (log_len, urge, reason)
+        return urge, reason
+
     def _sanitize_tags(self, state: GameState, data: dict) -> tuple:
         others = [p for p in state.player_ids if p != self.player_id]
         intent = data.get("intent", "none")
@@ -311,6 +367,9 @@ class AsyncLLMPlayer(LLMPlayer):
                                        style=self.style, examples=self.few_shot,
                                        rules_only=self.rules_only,
                                        asymmetric=self.asymmetric,
+                                       style_only=self.style_only,
+                                       strategy_only=self.strategy_only,
+                                       drop_co_nudge=self.drop_co_nudge,
                                        past_logs=self.past_logs)
             )
         except Exception as e:

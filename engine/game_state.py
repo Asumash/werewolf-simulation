@@ -26,6 +26,7 @@ class Turn:
     target: str = ""    # 対象プレイヤーID（suspect/vote_suggest/contradict/seer_result/vouch/ask で使用）
     result: str = ""    # seer_result のときの占い結果（"人狼" / "村人陣営"）
     basis: list[str] = field(default_factory=list)  # 論拠：根拠にした相手/主張の参照（contradict/suspect で使用）
+    bids: dict = field(default_factory=dict)  # 発話タイミング実験：この発言を選んだラウンドの各者の入札(urge)
 
 @dataclass
 class GameState:

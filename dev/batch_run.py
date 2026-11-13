@@ -42,6 +42,8 @@ VILLAGE = {Role.VILLAGER, Role.SEER, Role.ROBBER}
 
 def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = None,
                   rules_only: bool = False, asymmetric: bool = False,
+                  style_only: bool = False, strategy_only: bool = False,
+                  drop_co_nudge: bool = False,
                   past_logs: str = "", past_logs_for: str = "",
                   past_logs_seats: int = 0):
     """先頭 n_llm 席を LLM に。models のモデルを席ごとに循環割り当て
@@ -71,6 +73,8 @@ def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = No
                 pl = past_logs if (not past_logs_for or model == past_logs_for) else ""
             players.append(LLMPlayer(f"LLM-{li}", model=model, few_shot=few_shot,
                                      rules_only=rules_only, asymmetric=asymmetric,
+                                     style_only=style_only, strategy_only=strategy_only,
+                                     drop_co_nudge=drop_co_nudge,
                                      past_logs=pl))
         else:
             ci += 1
@@ -112,6 +116,12 @@ def main():
                     help="発言プロンプトから直接的な戦略指示を外し、ルールのみで対戦させる")
     ap.add_argument("--asymmetric", action="store_true",
                     help="非対称プロンプト：人狼だけ立ち回り指示を残し、他は指示なし")
+    ap.add_argument("--style-only", action="store_true",
+                    help="話し方のみ：話し方コーチングは残し、戦略指示（強制CO・人狼立ち回り）を外す")
+    ap.add_argument("--strategy-only", action="store_true",
+                    help="行動指示のみ：戦略指示（強制CO・人狼立ち回り）は残し、話し方コーチングを外す")
+    ap.add_argument("--drop-co-nudge", action="store_true",
+                    help="話し方コーチングの4番目（情報役職へのCO促し）を外す（純粋な話し方だけにする）")
     ap.add_argument("--past-logs-dir", default="",
                     help="過去ログ注入：この dir の直近N試合を発言プロンプトに挿入する")
     ap.add_argument("--past-logs-n", type=int, default=3,
@@ -121,6 +131,9 @@ def main():
     ap.add_argument("--past-logs-seats", type=int, default=0,
                     help="過去ログを毎回ランダムに注入するLLM席数（>0でモデル指定より優先。"
                          "全席同一モデルでの『同一試合内 ログ有/無』比較用）")
+    ap.add_argument("--llm-timing", action="store_true",
+                    help="発話タイミングをLLM自身に決めさせる（各ラウンド入札→最も話したい人が発言）。"
+                         "LLM席ごとに発言の他に入札APIコールが発生する（コスト増）")
     args = ap.parse_args()
 
     n_llm = max(0, min(5, args.llm))
@@ -146,10 +159,17 @@ def main():
             mode = "非対称（人狼のみ立ち回り指示）"
         elif args.rules_only:
             mode = "ルールのみ（戦略指示なし）"
+        elif args.style_only:
+            mode = "話し方のみ（話し方コーチングのみ・戦略指示なし）"
+        elif args.strategy_only:
+            mode = "行動指示のみ（戦略指示のみ・話し方コーチングなし）"
         else:
             mode = "通常（戦略指示あり）"
         print(f"⚠ LLM {n_llm}席 × {args.games}ゲーム = API呼び出しが発生します（コスト注意）。")
-        print(f"  プロンプト条件: {mode}\n")
+        print(f"  プロンプト条件: {mode}")
+        if args.llm_timing:
+            print("  発話タイミング: LLM自身が決定（各ラウンド入札方式・入札APIコール増）")
+        print()
 
     recorder = GameRecorder(output_dir=args.out)
 
@@ -161,6 +181,8 @@ def main():
     for g in range(args.games):
         players = build_players(n_llm, models, few_shot=few_shot,
                                 rules_only=args.rules_only, asymmetric=args.asymmetric,
+                                style_only=args.style_only, strategy_only=args.strategy_only,
+                                drop_co_nudge=args.drop_co_nudge,
                                 past_logs=past_logs, past_logs_for=args.past_logs_for,
                                 past_logs_seats=args.past_logs_seats)
         ids = [p.player_id for p in players]
@@ -168,7 +190,8 @@ def main():
         state.setup(ROLE_LIST)
         with contextlib.redirect_stdout(io.StringIO()):
             res = GameRunner(state, players, recorder,
-                             total_statements=args.statements).run()
+                             total_statements=args.statements,
+                             llm_timing=args.llm_timing).run()
         winner = res["winner"]
         if winner == "village":
             village_win += 1

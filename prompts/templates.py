@@ -100,19 +100,27 @@ def build_statement_prompt(player_id: str, state: GameState,
                            examples: list[str] | None = None,
                            rules_only: bool = False,
                            asymmetric: bool = False,
+                           style_only: bool = False,
+                           strategy_only: bool = False,
+                           drop_co_nudge: bool = False,
                            past_logs: str = "") -> str:
     others = [p for p in state.player_ids if p != player_id]
     hint_line = f"\n【状況】{hint}\n" if hint else ""
     # 過去ログ（インコンテキスト経験）。与えられたときだけ挿入する。
     past_block = f"\n{past_logs}\n" if past_logs else ""
 
-    # 直接的な戦略指示を原則与えない2条件：
-    #   rules_only  … ルール＋自分の情報＋議論ログ＋出力形式のみ（指示ゼロ）
-    #   asymmetric … 上記に加え、人狼のときだけ立ち回り指示を与える
-    #                （強制CO・話し方コーチング等は与えない。役割別分析の知見に基づく）
-    if rules_only or asymmetric:
+    # 話し方コーチングを与えない（中立テンプレ）の3条件：
+    #   rules_only    … ルール＋自分の情報＋議論ログ＋出力形式のみ（指示ゼロ）
+    #   asymmetric    … 上記に加え、人狼のときだけ立ち回り指示を与える
+    #   strategy_only … 上記に加え、強制CO＋人狼立ち回りの戦略指示を与える
+    #                   （＝『行動指示のみ』。話し方コーチングは与えない）
+    if rules_only or asymmetric or strategy_only:
         co_block = ""
-        if asymmetric:
+        if strategy_only:
+            co = _co_directive(player_id, state) or _wolf_directive(player_id, state)
+            if co:
+                co_block = f"\n{co}\n"
+        elif asymmetric:
             wd = _wolf_directive(player_id, state)
             if wd:
                 co_block = f"\n{wd}\n"
@@ -147,13 +155,22 @@ JSONのみで返答（他の文字は不要）:
 }}"""
 
     style_line = f"- あなたの口調: {style}\n" if style else ""
+    # 話し方コーチングの4番目（情報役職へのCO促し）。drop_co_nudge で外せる
+    #（純粋に話し方だけにして、CO促しの寄与を切り分けるため）。
+    co_nudge_line = ("" if drop_co_nudge else
+                     "- **情報役職（占い師・怪盗）は、結果を隠さず早い段階で必ずCOすること（最重要）。**\n")
     # few-shot: 人間プレイヤーの発言例（口調の模倣用）
     ex_block = ""
     if examples:
         ex = "\n".join(f"  ・{e}" for e in examples[:6])
         ex_block = f"\n【人間プレイヤーの発言例（口調の参考。内容はコピーしない）】\n{ex}\n"
-    # 情報役職には結果CO指示、人狼には立ち回り指示（両立しない）
-    co = _co_directive(player_id, state) or _wolf_directive(player_id, state)
+    # 情報役職には結果CO指示、人狼には立ち回り指示（両立しない）。
+    # style_only のときは戦略指示を外し、話し方コーチングだけ残す
+    #（「人間らしさの指示」と「戦略の指示」を切り分けてテストするための条件）。
+    if style_only:
+        co = ""
+    else:
+        co = _co_directive(player_id, state) or _wolf_directive(player_id, state)
     co_block = f"\n{co}\n" if co else ""
     return f"""{_RULES}
 
@@ -169,8 +186,7 @@ JSONのみで返答（他の文字は不要）:
 - **短く**（1〜2文、目安15〜50字）。長い説明・丁寧すぎる敬語・毎回理由を述べるのは禁止。
 - 崩した口語でOK（「〜だと思う」「〜じゃない?」「うーん」等）。言い切ってもよい。
 - AIっぽく完璧に整理しない。時々ラフでよいし、質問攻め・長い矛盾指摘は避ける。
-- **情報役職（占い師・怪盗）は、結果を隠さず早い段階で必ずCOすること（最重要）。**
-{style_line}{ex_block}
+{co_nudge_line}{style_line}{ex_block}
 行動タグ intent は次から1つ:
 - "seer_result"  : 占い結果をCO（target=占った相手, result="人狼"または"村人陣営"）
 - "robber_result": 怪盗の交換結果をCO（target=交換相手, result=交換後の役職）
@@ -189,6 +205,35 @@ JSONのみで返答（他の文字は不要）:
   "result": "seer_result/robber_result のときのみ（他は空文字）",
   "basis": ["contradictの根拠にしたplayer_id", "..."],
   "reasoning": "なぜその発言をしたか（内部思考）"
+}}"""
+
+
+def build_bid_prompt(player_id: str, state: GameState,
+                     since_my_last: float = 0.0, since_any: float = 0.0) -> str:
+    """発話タイミング用の『入札』プロンプト。
+    今この瞬間にどれだけ発言したいかを 0〜10 で返させる（発言内容は作らない＝安価）。
+    発言プロンプトと同じ接頭辞（ルール＋自分の情報＋議論ログ）を共有し、
+    プロンプトキャッシュが効くようにしてある。公平性のため各自の私的情報のみ。"""
+    others = [p for p in state.player_ids if p != player_id]
+    return f"""{_RULES}
+
+あなたはプレイヤー「{player_id}」。他プレイヤー: {others}
+{_own_info(player_id, state)}
+
+【これまでの議論】
+{_log_text(state, player_id)}
+
+いまは全員が自由に発言できる議論中です。あなたは「今この瞬間に発言したいか」だけを判断します。
+まだ発言内容は作りません。次を踏まえ『話したい度』を 0〜10 の数値で答えてください。
+- 直前に自分が疑われた/質問された → 高い（すぐ返したい）
+- 自分が情報役職（占い師・怪盗）でまだCOしていない → 高い
+- 言いたいことが特にない／直前に自分が話したばかり → 低い
+- 他の人に話させた方が良い局面 → 低い
+
+JSONのみで返答（他の文字は不要）:
+{{
+  "urge": 0〜10の数値,
+  "reason": "ひと言（なぜその値か。短く）"
 }}"""
 
 

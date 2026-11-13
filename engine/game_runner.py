@@ -13,15 +13,24 @@ class GameRunner:
         players: list[PlayerInterface],
         recorder: GameRecorder,
         total_statements: int = 15,
+        llm_timing: bool = False,
+        min_urge_end: float = 0.5,
     ):
         self.state = state
         self.players = {p.player_id: p for p in players}
         self.recorder = recorder
         self.total_statements = total_statements
+        # 発話タイミングを LLM 自身に決めさせる（各ラウンド入札→最も話したい人が発言）
+        self.llm_timing = llm_timing
+        # 全員の入札がこの値未満なら「言うことがない」として議論を早期終了
+        self.min_urge_end = min_urge_end
 
     def run(self) -> dict:
         self._night_phase()
-        self._discussion_phase()
+        if self.llm_timing:
+            self._discussion_phase_auction()
+        else:
+            self._discussion_phase()
         self._vote_phase()
         result = self.state.judge_result()
         self.recorder.save(self.state, result, self.players)
@@ -76,6 +85,48 @@ class GameRunner:
                 intent=intent,
                 target=target,
                 result=result,
+            )
+            self.state.add_statement(turn)
+            print(f"  {speaker_id}: {statement}")
+
+    def _discussion_phase_auction(self):
+        """LLM がタイミングを決める議論フェーズ（中央オークション方式）。
+
+        各ラウンドで全プレイヤーが「話したい度(urge)」を入札し（LLMは bid()、
+        CPUは get_urgency_score()）、urge を重みに1人を選んで発言させる。
+        全員が低 urge なら「言うことがない」として議論を早期終了する
+        （＝会話の長さも LLM が実質的に決める）。
+        """
+        self.state.phase = Phase.DISCUSSION
+        for _ in range(self.total_statements):
+            bids: dict[str, float] = {}
+            for pid, player in self.players.items():
+                if hasattr(player, "bid"):          # LLM：自分で入札
+                    urge, _reason = player.bid(self.state)
+                else:                                # CPU：従来の重要度式
+                    urge, _reason = player.get_urgency_score(self.state), "cpu"
+                bids[pid] = max(0.0, float(urge))
+            # 全員が低 urge → 議論終了
+            if max(bids.values(), default=0.0) < self.min_urge_end:
+                break
+            speaker_id = _weighted_choice(bids)
+            player = self.players[speaker_id]
+            statement, reasoning = player.make_statement(self.state)
+            if hasattr(player, "remember_statement"):
+                player.remember_statement(statement)
+            from players.rule_based import infer_tags
+            intent, target, result = infer_tags(
+                statement, self.state.player_ids, speaker_id
+            )
+            turn = Turn(
+                player_id=speaker_id,
+                statement=statement,
+                reasoning=reasoning,
+                is_lie=self._detect_lie(speaker_id, statement),
+                intent=intent,
+                target=target,
+                result=result,
+                bids={k: round(v, 2) for k, v in bids.items()},
             )
             self.state.add_statement(turn)
             print(f"  {speaker_id}: {statement}")
