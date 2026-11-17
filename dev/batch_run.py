@@ -40,10 +40,22 @@ ROLE_LIST = [
 VILLAGE = {Role.VILLAGER, Role.SEER, Role.ROBBER}
 
 
+# プロンプト条件ラベル → LLMPlayer に渡すフラグ（席ごとに別条件で同卓させる実験用）
+_COND_FLAGS = {
+    "all":           dict(),                                  # すべての指示あり（既定）
+    "directive":     dict(),                                  # 同上（別名）
+    "style":         dict(style_only=True),                   # 話し方のみ
+    "strategy":      dict(strategy_only=True),                # 行動指示のみ
+    "rules":         dict(rules_only=True),                   # 完全に指示なし
+    "style_nonudge": dict(style_only=True, drop_co_nudge=True),  # 話し方のみ(4番目無し)
+}
+
+
 def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = None,
                   rules_only: bool = False, asymmetric: bool = False,
                   style_only: bool = False, strategy_only: bool = False,
                   drop_co_nudge: bool = False,
+                  seat_conditions: list[str] | None = None,
                   past_logs: str = "", past_logs_for: str = "",
                   past_logs_seats: int = 0):
     """先頭 n_llm 席を LLM に。models のモデルを席ごとに循環割り当て
@@ -58,6 +70,11 @@ def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = No
     if past_logs and past_logs_seats > 0 and n_llm > 0:
         k = min(past_logs_seats, n_llm)
         chosen = set(random.sample(range(n_llm), k))  # LLM席の 0-based index
+    # 席ごとに別条件で同卓させる場合：毎回ランダムに席へ割り当て（席順の交絡を除く）
+    seat_assign = None
+    if seat_conditions:
+        seat_assign = list(seat_conditions)
+        random.shuffle(seat_assign)
     players = []
     li = ci = 0
     for i in range(5):
@@ -71,11 +88,16 @@ def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = No
                 pl = past_logs if idx in chosen else ""
             else:
                 pl = past_logs if (not past_logs_for or model == past_logs_for) else ""
+            if seat_assign:
+                cond = seat_assign[idx % len(seat_assign)]
+                flags = dict(_COND_FLAGS[cond])
+            else:
+                cond = ""
+                flags = dict(rules_only=rules_only, asymmetric=asymmetric,
+                             style_only=style_only, strategy_only=strategy_only,
+                             drop_co_nudge=drop_co_nudge)
             players.append(LLMPlayer(f"LLM-{li}", model=model, few_shot=few_shot,
-                                     rules_only=rules_only, asymmetric=asymmetric,
-                                     style_only=style_only, strategy_only=strategy_only,
-                                     drop_co_nudge=drop_co_nudge,
-                                     past_logs=pl))
+                                     cond=cond, past_logs=pl, **flags))
         else:
             ci += 1
             players.append(RuleBasedCP(f"CPU-{ci}"))
@@ -122,6 +144,10 @@ def main():
                     help="行動指示のみ：戦略指示（強制CO・人狼立ち回り）は残し、話し方コーチングを外す")
     ap.add_argument("--drop-co-nudge", action="store_true",
                     help="話し方コーチングの4番目（情報役職へのCO促し）を外す（純粋な話し方だけにする）")
+    ap.add_argument("--seat-conditions", default="",
+                    help="席ごとに別のプロンプト条件で同卓させる（カンマ区切り）。"
+                         "毎試合ランダムに席へ割当。例: style,all,strategy,rules,style_nonudge。"
+                         f"使える条件: {','.join(_COND_FLAGS)}")
     ap.add_argument("--past-logs-dir", default="",
                     help="過去ログ注入：この dir の直近N試合を発言プロンプトに挿入する")
     ap.add_argument("--past-logs-n", type=int, default=3,
@@ -135,6 +161,12 @@ def main():
                     help="発話タイミングをLLM自身に決めさせる（各ラウンド入札→最も話したい人が発言）。"
                          "LLM席ごとに発言の他に入札APIコールが発生する（コスト増）")
     args = ap.parse_args()
+
+    seat_conditions = [c.strip() for c in args.seat_conditions.split(",") if c.strip()]
+    bad = [c for c in seat_conditions if c not in _COND_FLAGS]
+    if bad:
+        print(f"✗ 不明な条件: {bad}。使えるのは: {list(_COND_FLAGS)}")
+        sys.exit(1)
 
     n_llm = max(0, min(5, args.llm))
     models = [m.strip() for m in args.models.split(",") if m.strip()] or [args.model]
@@ -165,6 +197,8 @@ def main():
             mode = "行動指示のみ（戦略指示のみ・話し方コーチングなし）"
         else:
             mode = "通常（戦略指示あり）"
+        if seat_conditions:
+            mode = f"席ごとに別条件で同卓: {seat_conditions}"
         print(f"⚠ LLM {n_llm}席 × {args.games}ゲーム = API呼び出しが発生します（コスト注意）。")
         print(f"  プロンプト条件: {mode}")
         if args.llm_timing:
@@ -183,6 +217,7 @@ def main():
                                 rules_only=args.rules_only, asymmetric=args.asymmetric,
                                 style_only=args.style_only, strategy_only=args.strategy_only,
                                 drop_co_nudge=args.drop_co_nudge,
+                                seat_conditions=seat_conditions,
                                 past_logs=past_logs, past_logs_for=args.past_logs_for,
                                 past_logs_seats=args.past_logs_seats)
         ids = [p.player_id for p in players]

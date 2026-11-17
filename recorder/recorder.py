@@ -60,6 +60,8 @@ class GameRecorder:
                 "model": getattr(p, "model", None),
                 # 過去ログ（インコンテキスト経験）を注入された席か（実験用）
                 "past_logs": bool(getattr(p, "past_logs", "")),
+                # プロンプト条件ラベル（席ごとに別条件で同卓させる実験用）
+                "cond": getattr(p, "cond", "") or "",
             }
             for pid, p in players.items()
         }

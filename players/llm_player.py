@@ -64,6 +64,7 @@ class LLMPlayer(PlayerInterface):
         style_only: bool = False,
         strategy_only: bool = False,
         drop_co_nudge: bool = False,
+        cond: str = "",
         past_logs: str = "",
     ):
         super().__init__(player_id)
@@ -79,6 +80,8 @@ class LLMPlayer(PlayerInterface):
         self.strategy_only = strategy_only
         # 話し方コーチングの4番目（CO促し）を外す（純粋な話し方だけにする）
         self.drop_co_nudge = drop_co_nudge
+        # この席のプロンプト条件ラベル（席ごとに別条件で同卓させる実験用。記録に残す）
+        self.cond = cond
         # 過去ログ（インコンテキスト経験）。整形済みテキスト。空なら不使用。
         self.past_logs = past_logs or ""
         self.base_url = (base_url or os.environ.get("OPENROUTER_BASE_URL")
