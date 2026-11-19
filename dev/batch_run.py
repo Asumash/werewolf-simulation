@@ -211,6 +211,11 @@ def main():
     type_win = Counter()
     type_total = Counter()
     llm_errors = 0
+    games_played = 0
+    aborted = False
+    # APIが落ち続けている（予算上限・障害）のに回し続けて無駄撃ちしないためのガード。
+    # 1ゲームで ABORT_THRESHOLD 件以上のLLMエラーが出たら、そのランを即中断する。
+    ABORT_THRESHOLD = 8
 
     for g in range(args.games):
         players = build_players(n_llm, models, few_shot=few_shot,
@@ -231,27 +236,40 @@ def main():
         if winner == "village":
             village_win += 1
         # プレイヤー種別ごとに「自分の陣営が勝ったか」を集計
+        game_errors = 0
         for p in players:
             side = "village" if state.role_map[p.player_id] in VILLAGE else "werewolf"
             t = player_type(p)
             type_total[t] += 1
             if side == winner:
                 type_win[t] += 1
-            llm_errors += len(getattr(p, "errors", []) or [])
+            e = len(getattr(p, "errors", []) or [])
+            llm_errors += e
+            game_errors += e
+        games_played += 1
+        # ガード：このゲームでLLMエラーが多発＝APIが落ちている → 以降を回さず中断
+        if n_llm > 0 and game_errors >= ABORT_THRESHOLD:
+            print(f"\n⚠ 中断：ゲーム {g + 1} でLLMエラー {game_errors} 件（APIの予算上限/障害の疑い）。"
+                  f"フォールバック汚染を避けるため残り {args.games - (g + 1)} ゲームを実行しません。")
+            aborted = True
+            break
         if (g + 1) % 20 == 0:
             print(f"  ... {g + 1}/{args.games}")
 
     print("\n=== 集計 ===")
     comp = f"LLM×{n_llm} + CPU×{5 - n_llm}" + (f" / models={models}" if n_llm else "")
-    print(f"構成: {comp}　対戦数: {args.games}")
-    print(f"村人陣営 勝率: {village_win / args.games * 100:.1f}%")
+    gp = max(1, games_played)
+    print(f"構成: {comp}　対戦数: {games_played}/{args.games}" + ("（中断）" if aborted else ""))
+    print(f"村人陣営 勝率: {village_win / gp * 100:.1f}%")
     print("プレイヤー種別ごとの『自陣営が勝った割合』:")
     for t in sorted(type_total):
         w, n = type_win[t], type_total[t]
         print(f"  {t:6s}: {w}/{n} = {w / n * 100:.1f}%")
     if n_llm > 0:
         print(f"LLM APIエラー総数: {llm_errors}")
-    print(f"\n記録: {args.out} に {args.games} ゲーム分を保存しました。")
+    if aborted:
+        print("※ APIエラー多発により途中中断。この出力は不完全です（再実行推奨）。")
+    print(f"\n記録: {args.out} に {games_played} ゲーム分を保存しました。")
 
 
 if __name__ == "__main__":
