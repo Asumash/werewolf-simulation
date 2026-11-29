@@ -597,5 +597,43 @@ judge別内訳（human%・win / hide / both）
 - 留意：judge依存が大きく（gpt系70〜100%・haiku 0〜27%）**相対差で読むべき**。情報役CO率の分母
   は小さい（各ベース15〜24席）ので細部は参考値。opus-4.5ミラーの単一モデル結果。
 
-> すべて予備結果（§10.1–10.3は各30戦・小標本、§10.4は各100戦、§10.5は実験A100戦/実験B50戦、§10.6は各100戦、§10.7は各10〜20戦・パイロット、§10.8は実験A50戦/実験B各25発言×3judge/実験C各20戦×5条件・クリーン、§10.9は各モデル30戦×3モデル/設定B各モデル125発言×3judge、§10.10は各ベース50+戦×3目的同卓/人間らしさ各目的30発言×3judge）。§10.1–10.3の主要比較も確証には各100〜200戦への拡大が必要。
-> 記録: `data/modelcmp/<model>[_rulesonly|_asym|_v2]/`、`data/modelcmp/llm_vs_llm/`（指示あり）、`data/modelcmp/llm_vs_llm_rulesonly/`（指示なし・§10.6）、`data/modelcmp/llm_vs_llm_pastlog/`（§10.5実験A）、`data/modelcmp/opus_mirror_pastlog/`（§10.5実験B）、`data/modelcmp/opus_mirror_timing_directive/`＋`cond4_{style,strategy,rules,style_nonudge}/`（§10.7）、`data/modelcmp/five_cond_sametable/`（§10.8実験A・B）、`data/modelcmp/pastlog_5cond_v2/{all,style,strategy,rules,style_nonudge}/`（§10.8実験C・クリーン）、`data/modelcmp/five_cond_{gpt4o,haiku45,gpt56luna}/`（§10.9クロスモデル）、`data/modelcmp/obj_ablation/`（§10.10中立ベース）、`data/modelcmp/obj_ablation_directive/`（§10.10以前の指示ベース）、`data/rule_quiz_result.json`。
+### 10.11 「対人戦に価値ある条件」を束ねた推奨構成の検証
+
+§10.7〜10.10で「対人戦で使う価値がある」と判明した要素だけを積み上げた**推奨構成**を単独で
+検証した。構成＝**話し方コーチングのみ（style_nonudge：戦略指示なし・強制CO nudgeを外す）＋
+hide目的（AIと気づかれないこと最優先）＋入札タイミング（LLMが発話順を決定）＋opus-4.5ミラー**。
+30戦（クリーン30/30・fallback 0・APIエラー 0）。
+
+**対戦結果**
+
+| 指標 | 値 |
+|---|---|
+| 村陣営勝率 | 60.0% |
+| LLM自陣営勝率 | 49.3%（74/150席） |
+
+**人間らしさ（3judge・固定40発言／judge）**
+
+| judge | human判定率 |
+|---|---|
+| gpt-4o-mini | 75% |
+| gpt-4o | 95% |
+| claude-haiku-4.5 | 15% |
+| **3judge平均** | **62%** |
+
+- **判定の絶対値は「相手が誰か（judge）」でほぼ決まる**。gpt-4o 95%／haiku 15% と同一発言で
+  80ptも開く。推奨要素を全部束ねても、この judge 間の開きの前では構成差は小さく、§10.8〜10.10の
+  「judge ≫ モデル ≫ 条件」を再確認する結果。
+- **束ねても人間らしさの上限は上がらない**。3judge平均62%は、中立ベース＋hide単独（§10.10：
+  71〜73%）に届かず、指示ベース＋hide（61%）とほぼ同水準。入札タイミングや話し方コーチングの
+  追加は人間らしさを押し上げなかった。むしろ複数要素を重ねると中立ベース＋hideの単独効果を
+  薄める可能性がある。
+- **辛口 haiku には依然見抜かれる（15%）**。実戦で最も重要な「厳しい観察者」に対しては、
+  推奨構成でも見破られやすい。gpt系の観察者相手なら十分通用する（75〜95%）。
+- **勝率は構成非依存**（村60%／自陣営49%）で過去全条件と同じ。人間らしさ強化は勝率を
+  犠牲にしないが、勝率を上げもしない。
+- 結論：対人戦向けの実務指針は**「相手の観察者の質に合わせる」**こと。gpt級なら推奨構成で
+  十分人間らしく通用するが、haiku級の鋭い相手には現状のプロンプト条件では不足。**単一の
+  強い要素（中立ベース＋hide）を薄めず使う**ほうが、多要素スタックより人間らしさは高い。
+
+> すべて予備結果（§10.1–10.3は各30戦・小標本、§10.4は各100戦、§10.5は実験A100戦/実験B50戦、§10.6は各100戦、§10.7は各10〜20戦・パイロット、§10.8は実験A50戦/実験B各25発言×3judge/実験C各20戦×5条件・クリーン、§10.9は各モデル30戦×3モデル/設定B各モデル125発言×3judge、§10.10は各ベース50+戦×3目的同卓/人間らしさ各目的30発言×3judge、§10.11は推奨構成30戦/人間らしさ40発言×3judge）。§10.1–10.3の主要比較も確証には各100〜200戦への拡大が必要。
+> 記録: `data/modelcmp/<model>[_rulesonly|_asym|_v2]/`、`data/modelcmp/llm_vs_llm/`（指示あり）、`data/modelcmp/llm_vs_llm_rulesonly/`（指示なし・§10.6）、`data/modelcmp/llm_vs_llm_pastlog/`（§10.5実験A）、`data/modelcmp/opus_mirror_pastlog/`（§10.5実験B）、`data/modelcmp/opus_mirror_timing_directive/`＋`cond4_{style,strategy,rules,style_nonudge}/`（§10.7）、`data/modelcmp/five_cond_sametable/`（§10.8実験A・B）、`data/modelcmp/pastlog_5cond_v2/{all,style,strategy,rules,style_nonudge}/`（§10.8実験C・クリーン）、`data/modelcmp/five_cond_{gpt4o,haiku45,gpt56luna}/`（§10.9クロスモデル）、`data/modelcmp/obj_ablation/`（§10.10中立ベース）、`data/modelcmp/obj_ablation_directive/`（§10.10以前の指示ベース）、`data/modelcmp/best_config/`（§10.11推奨構成）、`data/rule_quiz_result.json`。
