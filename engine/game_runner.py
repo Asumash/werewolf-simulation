@@ -40,7 +40,11 @@ class GameRunner:
         self.state.phase = Phase.NIGHT
         for role in NIGHT_ORDER:
             for pid, player in self.players.items():
-                if self.state.role_map[pid] == role:
+                # 行動者は「夜の開始時点（スワップ前）の役職」で決める。
+                # role_map は怪盗の交換で変動するため、original_role_map を参照する。
+                # これを role_map で判定すると、怪盗に占い師を奪われたプレイヤーが
+                # 怪盗フェーズで再発火し、占い結果を交換後の値で上書きしてしまう。
+                if self.state.original_role_map[pid] == role:
                     action = player.night_action(self.state)
                     self._apply_night_action(pid, action)
 
