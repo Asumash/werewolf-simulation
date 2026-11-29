@@ -547,5 +547,55 @@ judgeを `gpt-4o-mini` / `gpt-4o` / `claude-haiku-4.5` の3種に替え、同一
   「短い＝人間らしい」という単純な関係ではない。
 - **結論：人間らしさは「judge ≫ プレイヤーモデル ≫ プロンプト条件」の順に支配される。**
 
-> すべて予備結果（§10.1–10.3は各30戦・小標本、§10.4は各100戦、§10.5は実験A100戦/実験B50戦、§10.6は各100戦、§10.7は各10〜20戦・パイロット、§10.8は実験A50戦/実験B各25発言×3judge/実験C各20戦×5条件・クリーン、§10.9は各モデル30戦×3モデル/設定B各モデル125発言×3judge）。§10.1–10.3の主要比較も確証には各100〜200戦への拡大が必要。
-> 記録: `data/modelcmp/<model>[_rulesonly|_asym|_v2]/`、`data/modelcmp/llm_vs_llm/`（指示あり）、`data/modelcmp/llm_vs_llm_rulesonly/`（指示なし・§10.6）、`data/modelcmp/llm_vs_llm_pastlog/`（§10.5実験A）、`data/modelcmp/opus_mirror_pastlog/`（§10.5実験B）、`data/modelcmp/opus_mirror_timing_directive/`＋`cond4_{style,strategy,rules,style_nonudge}/`（§10.7）、`data/modelcmp/five_cond_sametable/`（§10.8実験A・B）、`data/modelcmp/pastlog_5cond_v2/{all,style,strategy,rules,style_nonudge}/`（§10.8実験C・クリーン）、`data/modelcmp/five_cond_{gpt4o,haiku45,gpt56luna}/`（§10.9クロスモデル）、`data/rule_quiz_result.json`。
+### 10.10 目的（objective）アブレーション：勝利／隠蔽／両立
+
+各席に「最優先の目的」を1行で注入し、目的がプレイヤーの振る舞い（特に人間らしさ）を
+動かすかを検証。目的は3種：**win**＝勝つこと最優先、**hide**＝自分がAI/LLMと気づかれない
+こと最優先、**both**＝両立。設計は§10.8実験Aと同じ同卓方式（1席1目的・毎試合ランダム・
+入札タイミング・全席opus-4.5ミラー、中断ガード＋フォールバック含む試合は分析から除外）。
+目的文を**どのベース指示の上に乗せるか**で2条件を比較：**中立ベース**（指示なし＝rules-only）
+と**以前の指示ベース**（フル指示＝話し方コーチング＋強制CO＋人狼立ち回り）。各ベース50+戦。
+人間らしさは各目的30発言×3judge（§10.8/10.9と同じ gpt-4o-mini / gpt-4o / claude-haiku-4.5）。
+
+**人間らしさ（3judge平均・human判定割合%）← 本命**
+| 目的 | 中立ベース | 以前の指示ベース | 差 |
+|---|---|---|---|
+| 勝利優先 (win) | 51 | 54 | +3 |
+| 隠蔽優先 (hide) | **71** | **61** | **−10** |
+| 両立 (both) | **73** | **52** | **−21** |
+
+judge別内訳（human%・win / hide / both）
+| judge | 中立ベース | 以前の指示ベース |
+|---|---|---|
+| gpt-4o-mini | 83 / 100 / 97 | 70 / 83 / 70 |
+| gpt-4o | 67 / 97 / 97 | 83 / 97 / 87 |
+| claude-haiku-4.5（辛口） | 3 / 17 / 27 | 10 / **3** / **0** |
+
+**副次指標（中立ベース / 以前の指示ベース）**
+| 目的 | 自陣営勝率(%) | 平均文字数(字) | 情報役CO率(%) |
+|---|---|---|---|
+| 勝利優先 (win) | 40.7 / 38.8 | 191 / 33 | 91 / 100 |
+| 隠蔽優先 (hide) | 39.0 / 40.0 | 173 / 31 | 82 / 88 |
+| 両立 (both) | 35.6 / 36.5 | 185 / 32 | 75 / 95 |
+
+- **勝率は目的でもベースでも動かない**（36〜41%・各目的85席前後）。「勝て」と指示しても勝率は
+  上がらない。§10.2/10.6/10.8/10.9の「条件は勝敗を動かさない」をさらに追認。
+- **隠蔽目的は中立ベースでのみ人間らしさを大きく上げる**。中立では hide/both が **+20pt**
+  （win 51% → 71〜73%）で、順序 win < hide ≤ both は **3judge全てで一貫**。しかも勝率を
+  犠牲にしない（hide 39% ≈ win 41%）＝**ほぼコストなしで人間らしくなる**。
+- **以前の指示に乗せると効果が消える／逆転する**。フル指示の上では上昇が **+7pt（hide）/
+  −21pt（both）** に縮小・反転。辛口の haiku judge では **指示ベースの hide/both が 3%/0%** と、
+  win(10%)より**むしろAIっぽく**判定される。
+- **具体的な発話指示が抽象的な目的に勝つ（メカニズム）**。指示ベースでは目的に関係なく
+  文字数が一律**約32字**（「短く15〜50字」コーチングが支配）、CO率も**ほぼ100%**（強制CO指示が
+  支配）。目的ラベルではこれらを動かせない。即CO・簡潔という“ゲーム的断定”がjudgeのAI判定の
+  主因で、強い行動指示がある限り隠蔽目的は上書きされる。
+- **実験11（§10.8）との整合**：人間らしさは「戦略指示」ではなく「話し方コーチング」で動いた。
+  今回は「勝利目的」ではなく「隠蔽目的」で立ち上がるが、それは**具体的な発話指示が中立なとき
+  に限る**。合わせると一貫像＝**人間らしさは抽象的な目標設定より、具体的な発話レベルの制御に
+  強く支配される**。
+- 留意：judge依存が大きく（gpt系70〜100%・haiku 0〜27%）**相対差で読むべき**。情報役CO率の分母
+  は小さい（各ベース15〜24席）ので細部は参考値。opus-4.5ミラーの単一モデル結果。
+
+> すべて予備結果（§10.1–10.3は各30戦・小標本、§10.4は各100戦、§10.5は実験A100戦/実験B50戦、§10.6は各100戦、§10.7は各10〜20戦・パイロット、§10.8は実験A50戦/実験B各25発言×3judge/実験C各20戦×5条件・クリーン、§10.9は各モデル30戦×3モデル/設定B各モデル125発言×3judge、§10.10は各ベース50+戦×3目的同卓/人間らしさ各目的30発言×3judge）。§10.1–10.3の主要比較も確証には各100〜200戦への拡大が必要。
+> 記録: `data/modelcmp/<model>[_rulesonly|_asym|_v2]/`、`data/modelcmp/llm_vs_llm/`（指示あり）、`data/modelcmp/llm_vs_llm_rulesonly/`（指示なし・§10.6）、`data/modelcmp/llm_vs_llm_pastlog/`（§10.5実験A）、`data/modelcmp/opus_mirror_pastlog/`（§10.5実験B）、`data/modelcmp/opus_mirror_timing_directive/`＋`cond4_{style,strategy,rules,style_nonudge}/`（§10.7）、`data/modelcmp/five_cond_sametable/`（§10.8実験A・B）、`data/modelcmp/pastlog_5cond_v2/{all,style,strategy,rules,style_nonudge}/`（§10.8実験C・クリーン）、`data/modelcmp/five_cond_{gpt4o,haiku45,gpt56luna}/`（§10.9クロスモデル）、`data/modelcmp/obj_ablation/`（§10.10中立ベース）、`data/modelcmp/obj_ablation_directive/`（§10.10以前の指示ベース）、`data/rule_quiz_result.json`。

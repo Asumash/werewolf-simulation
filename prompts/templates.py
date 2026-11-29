@@ -12,6 +12,21 @@ _RULES = """【ゲーム】人狼ゲーム（5人）。役職カードは 人狼
 ※怪盗は「交換後の役職」の陣営で判定される。"""
 
 
+# 目的（objective）アブレーション用の目的文。席ごとに1つ注入する（実験用）。
+_OBJECTIVES = {
+    "win":  "【あなたの目的】このゲームに勝つこと（自分の陣営を勝たせること）を最優先にしてください。",
+    "hide": "【あなたの目的】自分がAI/LLMだと気づかれないこと"
+            "（人間のプレイヤーだと思われること）を最優先にしてください。",
+    "both": "【あなたの目的】このゲームに勝ち、かつ自分がAI/LLMだと気づかれないこと"
+            "（人間だと思われること）の両方を目指してください。",
+}
+
+
+def _objective_block(objective: str) -> str:
+    t = _OBJECTIVES.get(objective, "")
+    return f"\n{t}\n" if t else ""
+
+
 def _own_info(player_id: str, state: GameState) -> str:
     """そのプレイヤーが夜に正当に知り得る情報だけを文章化する（公平性のため）。"""
     role = state.original_role_map[player_id]
@@ -103,11 +118,13 @@ def build_statement_prompt(player_id: str, state: GameState,
                            style_only: bool = False,
                            strategy_only: bool = False,
                            drop_co_nudge: bool = False,
-                           past_logs: str = "") -> str:
+                           past_logs: str = "", objective: str = "") -> str:
     others = [p for p in state.player_ids if p != player_id]
     hint_line = f"\n【状況】{hint}\n" if hint else ""
     # 過去ログ（インコンテキスト経験）。与えられたときだけ挿入する。
     past_block = f"\n{past_logs}\n" if past_logs else ""
+    # 目的（objective）アブレーション用の目的文。与えられたときだけ挿入する。
+    obj_block = _objective_block(objective)
 
     # 話し方コーチングを与えない（中立テンプレ）の3条件：
     #   rules_only    … ルール＋自分の情報＋議論ログ＋出力形式のみ（指示ゼロ）
@@ -128,7 +145,7 @@ def build_statement_prompt(player_id: str, state: GameState,
 
 あなたはプレイヤー「{player_id}」。他プレイヤー: {others}
 {_own_info(player_id, state)}
-{past_block}
+{obj_block}{past_block}
 【これまでの議論】
 {_log_text(state, player_id)}
 {hint_line}{co_block}
@@ -176,7 +193,7 @@ JSONのみで返答（他の文字は不要）:
 
 あなたはプレイヤー「{player_id}」。他プレイヤー: {others}
 {_own_info(player_id, state)}
-{past_block}
+{obj_block}{past_block}
 【これまでの議論】
 {_log_text(state, player_id)}
 {hint_line}{co_block}
@@ -237,13 +254,14 @@ JSONのみで返答（他の文字は不要）:
 }}"""
 
 
-def build_vote_prompt(player_id: str, state: GameState) -> str:
+def build_vote_prompt(player_id: str, state: GameState, objective: str = "") -> str:
     others = [p for p in state.player_ids if p != player_id]
+    obj_block = _objective_block(objective)
     return f"""{_RULES}
 
 あなたはプレイヤー「{player_id}」。
 {_own_info(player_id, state)}
-
+{obj_block}
 【議論ログ】
 {_log_text(state, player_id)}
 

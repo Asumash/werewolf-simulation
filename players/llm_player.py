@@ -66,6 +66,7 @@ class LLMPlayer(PlayerInterface):
         drop_co_nudge: bool = False,
         cond: str = "",
         past_logs: str = "",
+        objective: str = "",
     ):
         super().__init__(player_id)
         # 人間の発言例（few-shot）。口調の模倣に使う。
@@ -84,6 +85,8 @@ class LLMPlayer(PlayerInterface):
         self.cond = cond
         # 過去ログ（インコンテキスト経験）。整形済みテキスト。空なら不使用。
         self.past_logs = past_logs or ""
+        # 目的（objective）アブレーション用のラベル（win/hide/both）。記録に残す。
+        self.objective = objective or ""
         self.base_url = (base_url or os.environ.get("OPENROUTER_BASE_URL")
                          or self.DEFAULT_BASE_URL).rstrip("/")
         self.model = (model or os.environ.get("OPENROUTER_MODEL")
@@ -218,7 +221,8 @@ class LLMPlayer(PlayerInterface):
                                        style_only=self.style_only,
                                        strategy_only=self.strategy_only,
                                        drop_co_nudge=self.drop_co_nudge,
-                                       past_logs=self.past_logs))
+                                       past_logs=self.past_logs,
+                                       objective=self.objective))
         except Exception as e:
             self.errors.append(f"statement: {e}")
             return "少し様子を見ます。", "API失敗のためフォールバック"
@@ -236,7 +240,8 @@ class LLMPlayer(PlayerInterface):
     def vote(self, state: GameState) -> str:
         others = [p for p in state.player_ids if p != self.player_id]
         try:
-            data = self._call_json(build_vote_prompt(self.player_id, state))
+            data = self._call_json(build_vote_prompt(self.player_id, state,
+                                                     objective=self.objective))
         except Exception as e:
             self.errors.append(f"vote: {e}")
             return random.choice(others)
@@ -373,7 +378,8 @@ class AsyncLLMPlayer(LLMPlayer):
                                        style_only=self.style_only,
                                        strategy_only=self.strategy_only,
                                        drop_co_nudge=self.drop_co_nudge,
-                                       past_logs=self.past_logs)
+                                       past_logs=self.past_logs,
+                                       objective=self.objective)
             )
         except Exception as e:
             self.errors.append(f"statement: {e}")
@@ -390,7 +396,8 @@ class AsyncLLMPlayer(LLMPlayer):
     async def vote_async(self, state: GameState) -> str:
         others = [p for p in state.player_ids if p != self.player_id]
         try:
-            data = await self._call_json_async(build_vote_prompt(self.player_id, state))
+            data = await self._call_json_async(build_vote_prompt(self.player_id, state,
+                                                                 objective=self.objective))
         except Exception as e:
             self.errors.append(f"vote: {e}")
             return random.choice(others)

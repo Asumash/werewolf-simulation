@@ -62,6 +62,8 @@ class GameRecorder:
                 "past_logs": bool(getattr(p, "past_logs", "")),
                 # プロンプト条件ラベル（席ごとに別条件で同卓させる実験用）
                 "cond": getattr(p, "cond", "") or "",
+                # 目的ラベル（objectiveアブレーション実験用：win/hide/both）
+                "objective": getattr(p, "objective", "") or "",
             }
             for pid, p in players.items()
         }

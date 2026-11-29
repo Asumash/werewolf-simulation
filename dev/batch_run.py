@@ -56,6 +56,7 @@ def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = No
                   style_only: bool = False, strategy_only: bool = False,
                   drop_co_nudge: bool = False,
                   seat_conditions: list[str] | None = None,
+                  seat_objectives: list[str] | None = None,
                   past_logs: str = "", past_logs_for: str = "",
                   past_logs_seats: int = 0):
     """先頭 n_llm 席を LLM に。models のモデルを席ごとに循環割り当て
@@ -75,6 +76,12 @@ def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = No
     if seat_conditions:
         seat_assign = list(seat_conditions)
         random.shuffle(seat_assign)
+    # 目的（objective）を席ごとに割り当てる場合も同様にランダム配置（席順の交絡を除く）。
+    # 3目的×5席なら idx%3 で全目的が毎ゲーム出現する。
+    obj_assign = None
+    if seat_objectives:
+        obj_assign = list(seat_objectives)
+        random.shuffle(obj_assign)
     players = []
     li = ci = 0
     for i in range(5):
@@ -96,8 +103,9 @@ def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = No
                 flags = dict(rules_only=rules_only, asymmetric=asymmetric,
                              style_only=style_only, strategy_only=strategy_only,
                              drop_co_nudge=drop_co_nudge)
+            objective = obj_assign[idx % len(obj_assign)] if obj_assign else ""
             players.append(LLMPlayer(f"LLM-{li}", model=model, few_shot=few_shot,
-                                     cond=cond, past_logs=pl, **flags))
+                                     cond=cond, past_logs=pl, objective=objective, **flags))
         else:
             ci += 1
             players.append(RuleBasedCP(f"CPU-{ci}"))
@@ -157,6 +165,11 @@ def main():
     ap.add_argument("--past-logs-seats", type=int, default=0,
                     help="過去ログを毎回ランダムに注入するLLM席数（>0でモデル指定より優先。"
                          "全席同一モデルでの『同一試合内 ログ有/無』比較用）")
+    ap.add_argument("--seat-objectives", default="",
+                    help="席ごとに別の目的(objective)で同卓させる（カンマ区切り）。"
+                         "毎試合ランダムに席へ割当。例: win,hide,both。"
+                         "ベースのプロンプト条件（--rules-only 等）と併用でき、目的文だけを上乗せする。"
+                         "使える目的: win,hide,both")
     ap.add_argument("--llm-timing", action="store_true",
                     help="発話タイミングをLLM自身に決めさせる（各ラウンド入札→最も話したい人が発言）。"
                          "LLM席ごとに発言の他に入札APIコールが発生する（コスト増）")
@@ -166,6 +179,12 @@ def main():
     bad = [c for c in seat_conditions if c not in _COND_FLAGS]
     if bad:
         print(f"✗ 不明な条件: {bad}。使えるのは: {list(_COND_FLAGS)}")
+        sys.exit(1)
+    seat_objectives = [o.strip() for o in args.seat_objectives.split(",") if o.strip()]
+    _OBJ_OK = {"win", "hide", "both"}
+    bad_obj = [o for o in seat_objectives if o not in _OBJ_OK]
+    if bad_obj:
+        print(f"✗ 不明な目的: {bad_obj}。使えるのは: {sorted(_OBJ_OK)}")
         sys.exit(1)
 
     n_llm = max(0, min(5, args.llm))
@@ -201,6 +220,8 @@ def main():
             mode = f"席ごとに別条件で同卓: {seat_conditions}"
         print(f"⚠ LLM {n_llm}席 × {args.games}ゲーム = API呼び出しが発生します（コスト注意）。")
         print(f"  プロンプト条件: {mode}")
+        if seat_objectives:
+            print(f"  目的(objective)アブレーション: 席ごとに {seat_objectives} を同卓配置")
         if args.llm_timing:
             print("  発話タイミング: LLM自身が決定（各ラウンド入札方式・入札APIコール増）")
         print()
@@ -223,6 +244,7 @@ def main():
                                 style_only=args.style_only, strategy_only=args.strategy_only,
                                 drop_co_nudge=args.drop_co_nudge,
                                 seat_conditions=seat_conditions,
+                                seat_objectives=seat_objectives,
                                 past_logs=past_logs, past_logs_for=args.past_logs_for,
                                 past_logs_seats=args.past_logs_seats)
         ids = [p.player_id for p in players]
