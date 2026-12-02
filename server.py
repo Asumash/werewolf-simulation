@@ -14,6 +14,7 @@ from engine.game_runner_async import AsyncGameRunner
 from players.rule_based import RuleBasedCP
 from players.human_ws import HumanWSPlayer
 from players.llm_player import AsyncLLMPlayer
+from recorder.recorder import GameRecorder, player_type
 
 app = FastAPI()
 
@@ -24,6 +25,12 @@ ROLE_LIST = [
 ]
 
 rooms: dict[str, "Room"] = {}
+
+# 対人戦（検出実験）用の均一な中立名プール。人間席・AI席の全てにここから割り当てる。
+_NEUTRAL_POOL = [
+    "あおい", "はると", "ゆい", "そら", "みなと", "ひなた", "りく", "さくら",
+    "かえで", "つむぎ", "あかり", "ゆうと", "いつき", "ののか", "はるき",
+]
 
 
 def gen_code() -> str:
@@ -54,6 +61,12 @@ class Room:
         self.started = False
         self.llm_count = 0  # AI席のうち LLM にする人数（ホストが設定）
         self.llm_model = _DEFAULT_LLM_MODEL  # LLM席に使うモデル（ホストが設定）
+        # 対人戦（検出実験）用：全席を均一の中立名にするための対応表（ゲーム中のみ有効）
+        self.seat_of: dict[str, str] = {}       # 接続名(入力名) → ゲーム内の中立席名
+        self.conn_of_seat: dict[str, str] = {}  # 中立席名 → 接続名（人間席のみ）
+        # ゲーム終了後の記録保留とAI当て判定の収集
+        self.pending: dict | None = None        # {state, result, players, human_seats}
+        self.ai_guesses: dict[str, dict] = {}   # 中立席名(人間) → {相手席: "ai"/"human"}
 
     async def broadcast(self, msg: dict):
         data = json.dumps(msg, ensure_ascii=False)
@@ -80,7 +93,13 @@ class Room:
                 self.spectators.pop(name, None)
 
     async def send_private(self, player_id: str, msg: dict):
+        # player_id は接続名（入力名）または中立席名のどちらでも受理する。
+        # 中立席名で来た場合は人間席の接続名に変換して送る（対人戦の均一命名対応）。
         ws = self.connections.get(player_id)
+        if ws is None:
+            conn = self.conn_of_seat.get(player_id)
+            if conn:
+                ws = self.connections.get(conn)
         if ws:
             try:
                 await ws.send_text(json.dumps(msg, ensure_ascii=False))
@@ -324,8 +343,10 @@ async def _handle_message(room: Room, player_name: str, msg: dict):
             if reply_to and not isinstance(reply_to, dict):
                 reply_to = None
             # ランナー経由で追加（CPUの反応・沈黙判定の基準時刻も更新される）
+            # ゲーム内の席IDは中立名なので、接続名→中立席名に変換して渡す
+            seat = room.seat_of.get(player_name, player_name)
             await room.runner.submit_human_statement(
-                player_name, text, intent=intent, target=target,
+                seat, text, intent=intent, target=target,
                 result=result, basis=basis, reply_to=reply_to,
             )
 
@@ -334,6 +355,22 @@ async def _handle_message(room: Room, player_name: str, msg: dict):
         if player:
             await player.vote_queue.put(msg.get("target"))
 
+    elif mtype == "ai_guess":
+        # 対人戦：ゲーム後に人間が各席を人間/AI判定した結果を収集する
+        seat = room.seat_of.get(player_name)
+        if seat and room.pending is not None:
+            guesses = msg.get("guesses", {})
+            if isinstance(guesses, dict):
+                room.ai_guesses[seat] = guesses
+            # 全ての人間が提出したら確定（記録＋開示）
+            if len(room.ai_guesses) >= len(room.conn_of_seat):
+                await _finalize_game(room)
+
+    elif mtype == "finish_guess":
+        # ホストが未提出者を待たずに確定させる
+        if player_name == room.host and room.pending is not None:
+            await _finalize_game(room)
+
 
 def _release_disconnected_player(room: "Room", player_name: str):
     """ゲーム中に切断された人間の待機フェーズ（夜・投票）を止めないよう、
@@ -341,8 +378,9 @@ def _release_disconnected_player(room: "Room", player_name: str):
     player = room.human_players.get(player_name)
     if not player:
         return
+    seat = room.seat_of.get(player_name, player_name)   # 中立席名に変換
     others = [p for p in (room.runner.state.player_ids if room.runner else [])
-              if p != player_name]
+              if p != seat]
     # 夜行動＝なし、投票＝ランダムな他プレイヤー（未行動なら消費され、行動済みなら無害）
     try:
         player.night_queue.put_nowait({"action": "none"})
@@ -372,26 +410,38 @@ async def _run_game(room: Room):
             "message": "OPENROUTER_API_KEY が未設定のため、LLMをCPUに置き換えました。",
         })
         llm_n = 0
-    _LLM_NAMES = ["Aria", "Kai", "Sora", "Mio", "Ren"]
-    _CPU_NAMES = ["Hana", "Riku", "Yui", "Tomo", "Nao", "Jun", "Aoi", "Kei"]
-    llm_ids = [_LLM_NAMES[i % len(_LLM_NAMES)] for i in range(llm_n)]
-    # 人間・LLM と被らない名前を CPU に割り当てる
-    used = set(human_ids) | set(llm_ids)
-    _cpu_pool = [n for n in _CPU_NAMES if n not in used]
-    cpu_ids = [_cpu_pool[i % len(_cpu_pool)] for i in range(ai_slots - llm_n)]
-    all_ids = (human_ids + llm_ids + cpu_ids)[:5]
+
+    # 検出実験の妥当性のため、全席を均一の中立名にする（人間/AIを名前で見分けられないように）。
+    # 内部ロスターを席種別で作り、席順もシャッフルしてから中立名をランダム付与する。
+    roster: list[tuple[str, str | None]] = []
+    for conn in human_ids:
+        roster.append(("human", conn))
+    for _ in range(llm_n):
+        roster.append(("llm", None))
+    for _ in range(ai_slots - llm_n):
+        roster.append(("cpu", None))
+    roster = roster[:5]
+    random.shuffle(roster)
+    neutral_names = random.sample(_NEUTRAL_POOL, len(roster))
+    all_ids = neutral_names
 
     players = []
     room.human_players = {}
-    llm_set = set(llm_ids)  # LLM席の名前（"Aria"等）。名前prefixではなく集合で判定する
-    for pid in all_ids:
-        if pid in human_ids:
-            p = HumanWSPlayer(pid)
-            room.human_players[pid] = p
-        elif pid in llm_set:
-            p = AsyncLLMPlayer(pid, model=room.llm_model)
+    room.seat_of = {}
+    room.conn_of_seat = {}
+    for seat, (typ, conn) in zip(neutral_names, roster):
+        if typ == "human":
+            p = HumanWSPlayer(seat)
+            room.human_players[conn] = p          # 接続名で引けるよう接続名をキーにする
+            room.seat_of[conn] = seat
+            room.conn_of_seat[seat] = conn
+        elif typ == "llm":
+            # 実験13の推奨構成：話し方のみ(style_nonudge) + hide目的
+            p = AsyncLLMPlayer(seat, model=room.llm_model,
+                               style_only=True, drop_co_nudge=True,
+                               objective="hide", cond="style_nonudge")
         else:
-            p = RuleBasedCP(pid)
+            p = RuleBasedCP(seat)
         players.append(p)
 
     state = GameState(player_ids=all_ids)
@@ -405,16 +455,19 @@ async def _run_game(room: Room):
         await room.broadcast({"type": "system", "message": "役職配布に失敗しました。もう一度お試しください。"})
         room.started = False
         room.human_players = {}
+        room.seat_of = {}
+        room.conn_of_seat = {}
         await _broadcast_postgame_lobby(room)
         return
 
-    for pid in human_ids:
-        if pid in all_ids:
-            await room.send_private(pid, {
-                "type": "role_assigned",
-                "role": state.original_role_map[pid].value,
-                "all_players": all_ids,
-            })
+    # 各人間に、自分の役職と自分の中立席名（you）を private で伝える
+    for conn, seat in room.seat_of.items():
+        await room.send_private(conn, {
+            "type": "role_assigned",
+            "role": state.original_role_map[seat].value,
+            "all_players": all_ids,
+            "you": seat,
+        })
 
     runner = AsyncGameRunner(
         state=state,
@@ -425,7 +478,9 @@ async def _run_game(room: Room):
     room.runner = runner
     result = await runner.run()
     room.runner = None
+    room.started = False
 
+    # 役職は公開するが「人間/AIの別」はまだ伏せる（検出判定を汚さないため）
     await room.broadcast({
         "type": "game_over",
         "winner": result["winner"],
@@ -435,7 +490,43 @@ async def _run_game(room: Room):
         "votes": state.votes,
     })
 
-    room.started = False
+    # 記録を保留し、人間プレイヤーに「AI当て」判定を要求する
+    room.pending = {
+        "state": state,
+        "result": result,
+        "players": {p.player_id: p for p in players},
+    }
+    room.ai_guesses = {}
+    if room.conn_of_seat:  # 人間がいる
+        for conn, seat in room.seat_of.items():
+            others = [s for s in all_ids if s != seat]
+            await room.send_private(conn, {"type": "ai_guess_request", "seats": others})
+    else:  # 人間不在（観戦のみ等）→ そのまま確定
+        await _finalize_game(room)
+
+
+async def _finalize_game(room: "Room"):
+    """AI当て判定の収集後にゲームを記録し、真の種別を開示してロビーに戻す。"""
+    pend = room.pending
+    if not pend:
+        return
+    extra = [
+        {"type": "ai_guess", "guesser": seat, "guesser_type": "human", "guesses": guesses}
+        for seat, guesses in room.ai_guesses.items()
+    ]
+    try:
+        rec = GameRecorder(output_dir="data/human_exp")
+        rec.save(pend["state"], pend["result"], pend["players"], extra_records=extra)
+    except Exception as e:
+        print(f"[human_exp] 記録に失敗: {type(e).__name__}: {e}")
+    # 真の種別（human/llm/cpu）を開示。クライアント側で各自の正解率を表示する
+    types = {pid: player_type(p) for pid, p in pend["players"].items()}
+    await room.broadcast({"type": "ai_reveal", "types": types})
+
+    room.pending = None
+    room.ai_guesses = {}
+    room.seat_of = {}
+    room.conn_of_seat = {}
     room.human_players = {}
     await _broadcast_postgame_lobby(room)
 

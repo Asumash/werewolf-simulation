@@ -507,7 +507,19 @@
       <thead><tr><th>プレイヤー</th><th>最終</th><th>元</th><th>投票先</th></tr></thead>
       <tbody id="result-tbody"></tbody>
     </table>
-    <button class="btn btn-primary" style="margin-top:16px" onclick="openPostGameLobby()">次のゲームへ →</button>
+
+    <!-- AI当て（検出実験）：各プレイヤーが人間かAIかを判定する -->
+    <div id="ai-guess-section" class="hidden" style="margin-top:16px;border-top:1px solid var(--border);padding-top:12px">
+      <h3 style="margin-bottom:4px">🕵️ AI当て</h3>
+      <p class="muted" style="font-size:0.78rem;margin-bottom:8px">各プレイヤーは「人間」か「AI」か？直感で選んでください。</p>
+      <div id="ai-guess-rows"></div>
+      <button class="btn btn-primary" id="ai-guess-submit" style="margin-top:10px" onclick="submitAiGuess()">判定を送信</button>
+      <p id="ai-guess-wait" class="muted hidden" style="margin-top:8px;font-size:0.8rem"></p>
+    </div>
+    <!-- 開示（reveal）：真の種別と自分の正解率 -->
+    <div id="ai-reveal-section" class="hidden" style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px"></div>
+
+    <button class="btn btn-primary" id="pg-next-btn" style="margin-top:16px" onclick="openPostGameLobby()">次のゲームへ →</button>
     <button class="btn" style="margin-top:8px;background:var(--card2);color:var(--muted);border:1px solid var(--border)" onclick="location.reload()">退出する</button>
   </div>
 </div>
@@ -757,6 +769,8 @@ function handleMsg(msg) {
     case 'vote_request':   onVoteRequest(msg); break;
     case 'vote_cast':      onVoteCast(msg);    break;
     case 'game_over':      onGameOver(msg);    break;
+    case 'ai_guess_request': onAiGuessRequest(msg); break;
+    case 'ai_reveal':      onAiReveal(msg);    break;
     case 'spectate_joined': onSpectateJoined(msg); break;
     case 'post_game_lobby': onPostGameLobby(msg); break;
     case 'role_changed':    onRoleChanged(msg);   break;
@@ -878,6 +892,8 @@ function onSpectateJoined(msg) {
 
 function onRoleAssigned(msg) {
   G.myRole = msg.role;
+  // 対人戦：ゲーム内の自分の席は中立名（you）。以降の「自分」判定をこれに切り替える
+  if (msg.you) G.myName = msg.you;
   G.allPlayers = msg.all_players;
   assignPlayerColors(msg.all_players);
   document.getElementById('side-role').innerHTML =
@@ -1085,9 +1101,9 @@ function onStatement(msg) {
   const intentBadge = intentLabel
     ? `<span style="font-size:0.65rem;background:var(--accent2);border:1px solid var(--accent);border-radius:8px;padding:1px 7px;margin-left:5px;color:var(--text)">${intentLabel}</span>`
     : '';
-  const srcTag = msg.source === 'llm'
-    ? '<span class="cpu-tag" style="color:#7cc5ff;border:1px solid #3a6ea5">AI</span>'
-    : (msg.is_cpu ? '<span class="cpu-tag">CPU</span>' : '');
+  // 検出実験：発言に人間/AI/CPUの種別タグを出さない（名前でも行動でも見分けを妨げない）。
+  // 真の種別はゲーム後のAI当て判定の後に開示する。
+  const srcTag = '';
 
   // リプライ引用表示
   const replyQuote = (msg.reply_to && msg.reply_to.player)
@@ -1339,6 +1355,12 @@ function onGameOver(msg) {
   document.getElementById('chat-input').disabled = true;
   document.getElementById('send-btn').disabled = true;
 
+  // AI当て/開示セクションを初期化（人間なら直後に ai_guess_request が来て上書きされる）
+  G.myGuesses = null;
+  document.getElementById('ai-guess-section').classList.add('hidden');
+  document.getElementById('ai-reveal-section').classList.add('hidden');
+  document.getElementById('pg-next-btn').classList.remove('hidden');
+
   const banner = document.getElementById('result-banner');
   banner.className = 'result-banner ' + msg.winner;
   banner.innerHTML = msg.winner === 'village'
@@ -1357,6 +1379,86 @@ function onGameOver(msg) {
   }).join('');
 
   document.getElementById('result-modal').classList.remove('hidden');
+}
+
+// ─── AI当て（検出実験） ──────────────────────────────────────────────────
+
+function onAiGuessRequest(msg) {
+  // 人間だけが受け取る。各席の人間/AIを選ばせ、送信するまで「次へ」を隠す
+  G._guessSeats = msg.seats || [];
+  G._guessSel = {};
+  const rows = document.getElementById('ai-guess-rows');
+  rows.innerHTML = G._guessSeats.map(seat => `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+      <span style="color:${playerColor(seat)};font-weight:600">${seat}</span>
+      <span>
+        <button class="btn guess-btn" data-seat="${seat}" data-val="human"
+          style="padding:4px 12px;font-size:0.8rem;background:var(--card2);border:1px solid var(--border)"
+          onclick="pickGuess(this,'${seat}','human')">人間</button>
+        <button class="btn guess-btn" data-seat="${seat}" data-val="ai"
+          style="padding:4px 12px;font-size:0.8rem;background:var(--card2);border:1px solid var(--border)"
+          onclick="pickGuess(this,'${seat}','ai')">AI</button>
+      </span>
+    </div>`).join('');
+  document.getElementById('ai-guess-wait').classList.add('hidden');
+  const submit = document.getElementById('ai-guess-submit');
+  submit.disabled = false;
+  submit.classList.remove('hidden');
+  document.getElementById('ai-guess-section').classList.remove('hidden');
+  document.getElementById('pg-next-btn').classList.add('hidden');
+}
+
+function pickGuess(btn, seat, val) {
+  G._guessSel[seat] = val;
+  // 同じ席の2ボタンの選択状態を更新
+  document.querySelectorAll(`.guess-btn[data-seat="${CSS.escape(seat)}"]`).forEach(b => {
+    const on = (b.dataset.val === val);
+    b.style.background = on ? 'var(--accent)' : 'var(--card2)';
+    b.style.color = on ? '#fff' : '';
+  });
+}
+
+function submitAiGuess() {
+  const seats = G._guessSeats || [];
+  if (seats.some(s => !G._guessSel[s])) {
+    alert('全員について「人間」か「AI」を選んでください。');
+    return;
+  }
+  G.myGuesses = { ...G._guessSel };
+  send({ type: 'ai_guess', guesses: G.myGuesses });
+  document.getElementById('ai-guess-submit').disabled = true;
+  const wait = document.getElementById('ai-guess-wait');
+  wait.textContent = '判定を送信しました。他のプレイヤーを待っています…';
+  wait.classList.remove('hidden');
+}
+
+function onAiReveal(msg) {
+  // 真の種別を開示し、自分の正解率を表示する
+  const types = msg.types || {};
+  const label = t => t === 'llm' ? 'AI(LLM)' : (t === 'cpu' ? 'AI(CPU)' : '人間');
+  const isAI = t => (t === 'llm' || t === 'cpu');
+  let correct = 0, total = 0, rowsHtml = '';
+  (G.allPlayers || []).forEach(seat => {
+    if (seat === G.myName) return;
+    const t = types[seat];
+    if (!t) return;
+    let mark = '';
+    if (G.myGuesses && G.myGuesses[seat]) {
+      total++;
+      const ok = (G.myGuesses[seat] === 'ai') === isAI(t);
+      if (ok) correct++;
+      mark = ok ? '<span style="color:#4ade80">✓</span>' : '<span style="color:var(--accent)">✗</span>';
+    }
+    rowsHtml += `<div style="display:flex;justify-content:space-between;margin-bottom:4px">
+      <span style="color:${playerColor(seat)};font-weight:600">${seat}</span>
+      <span>${label(t)} ${mark}</span></div>`;
+  });
+  const acc = total ? ` — あなたの正解 ${correct}/${total}` : '';
+  const sec = document.getElementById('ai-reveal-section');
+  sec.innerHTML = `<h3 style="margin-bottom:6px">🎭 正体の開示${acc}</h3>${rowsHtml}`;
+  sec.classList.remove('hidden');
+  document.getElementById('ai-guess-section').classList.add('hidden');
+  document.getElementById('pg-next-btn').classList.remove('hidden');
 }
 
 // ─── ゲーム終了後ロビー ──────────────────────────────────────────────────

@@ -42,11 +42,13 @@ class GameRecorder:
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
-    def save(self, state: GameState, result: dict, players: dict | None = None) -> Path:
+    def save(self, state: GameState, result: dict, players: dict | None = None,
+             extra_records: list[dict] | None = None) -> Path:
         """1ゲームを JSONL で保存する。
 
         players: {player_id: プレイヤーオブジェクト} を渡すと、各プレイヤーの
         種別（human/cpu/llm）とモデル名も記録する（human/CPU/LLM 共通スキーマ）。
+        extra_records: 末尾に追記する追加レコード（例: 対人戦の ai_guess 判定）。
         """
         game_id = str(uuid.uuid4())[:8]
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -135,6 +137,10 @@ class GameRecorder:
                 "voter_true_role": state.role_map[voter].value,
                 "target": target,
             })
+
+        # 追加レコード（対人戦の ai_guess 判定など）
+        for extra in (extra_records or []):
+            records.append(extra)
 
         with open(filepath, "w", encoding="utf-8") as f:
             for record in records:
