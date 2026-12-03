@@ -2,7 +2,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import itertools
 import random
+import re
 import string
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +43,18 @@ _NEUTRAL_POOL = [
 _EXP_MODEL = "anthropic/claude-opus-4.5"
 _EXP_ASSIGN_PATH = Path(__file__).parent / "experiment" / "assignments.json"
 _EXP_PROGRESS_PATH = Path(__file__).parent / "data" / "experiment" / "progress.json"
+# 実行時に追加された参加者（オートレジスト）。コミット対象の assignments.json は汚さず、
+# gitignore 下の overlay に追記して読み込み時にマージする（人数変化への耐性）。
+_EXP_ROSTER_PATH = Path(__file__).parent / "data" / "experiment" / "roster_extra.json"
+_OBJECTIVES_SET = ["win", "hide", "both"]
+_PID_RE = re.compile(r"^S\d+$")
+
+
+def _read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
 
 # フォールバック（API失敗）検出キー。混入したゲームは実験として無効扱いにする。
 _FALLBACK_STMT = "少し様子を見ます。"
@@ -61,18 +75,22 @@ def _count_llm_fallbacks(state, players: dict) -> int:
 
 
 def _load_assignments() -> dict:
-    try:
-        return json.loads(_EXP_ASSIGN_PATH.read_text(encoding="utf-8")).get("participants", {})
-    except Exception:
-        return {}
+    """参加者→目標順。committed の assignments.json に、実行時追加分(overlay)をマージ。"""
+    base = _read_json(_EXP_ASSIGN_PATH, {}).get("participants", {})
+    extra = _read_json(_EXP_ROSTER_PATH, {}).get("participants", {})
+    return {**base, **extra}
 
 
 def _load_groups() -> dict:
-    """{グループ名: [参加者ID,...]}。交代制の相互評価（異グループのみ判定）に使う。"""
-    try:
-        return json.loads(_EXP_ASSIGN_PATH.read_text(encoding="utf-8")).get("groups", {})
-    except Exception:
-        return {}
+    """{グループ名: [参加者ID,...]}。交代制の相互評価（異グループのみ判定）に使う。
+    committed のグループに overlay 分を追記マージする。"""
+    merged: dict = {g: list(m) for g, m in _read_json(_EXP_ASSIGN_PATH, {}).get("groups", {}).items()}
+    for g, members in _read_json(_EXP_ROSTER_PATH, {}).get("groups", {}).items():
+        merged.setdefault(g, [])
+        for pid in members:
+            if pid not in merged[g]:
+                merged[g].append(pid)
+    return merged
 
 
 def _group_of(pid: str) -> str | None:
@@ -80,6 +98,34 @@ def _group_of(pid: str) -> str | None:
         if pid in members:
             return g
     return None
+
+
+def _autoregister_enabled() -> bool:
+    return os.environ.get("EXP_AUTOREGISTER", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _ensure_participant(pid: str) -> bool:
+    """pid が参加者なら True。未登録でも、オートレジストが有効かつ ID 形式(S+数字)なら
+    決定的な割当（目標6順列の巡回・グループはラウンドロビン）で overlay に追加して True。"""
+    if pid in _load_assignments():
+        return True
+    if not (_autoregister_enabled() and _PID_RE.match(pid or "")):
+        return False
+    idx = len(_load_assignments())                      # 既存人数＝新しいindex
+    groups = _load_groups()
+    num_groups = len(groups) or 2
+    perms = [list(p) for p in itertools.permutations(_OBJECTIVES_SET)]
+    seq = perms[idx % len(perms)]
+    grp = f"G{(idx % num_groups) + 1}"
+    overlay = _read_json(_EXP_ROSTER_PATH, {})
+    overlay.setdefault("participants", {})[pid] = seq
+    overlay.setdefault("groups", {}).setdefault(grp, [])
+    if pid not in overlay["groups"][grp]:
+        overlay["groups"][grp].append(pid)
+    _EXP_ROSTER_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _EXP_ROSTER_PATH.write_text(json.dumps(overlay, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[experiment] オートレジスト: {pid} → 目標{seq} / {grp}")
+    return True
 
 
 def _load_progress() -> dict:
@@ -631,9 +677,10 @@ async def _run_game(room: Room):
     human_ids = room.player_list()
     ai_slots = max(0, 5 - len(human_ids))
 
-    # 実験モード判定：ホスト名が参加者ID（割当表にあり、未実施の目標が残る）なら自動設定
+    # 実験モード判定：ホスト名が参加者ID（割当表にあり、未実施の目標が残る）なら自動設定。
+    # オートレジストが有効なら、未登録の S+数字 ID もこの時点で参加者化する。
     room._exp = None
-    exp_pid = room.host if room.host in _load_assignments() else None
+    exp_pid = room.host if _ensure_participant(room.host) else None
     exp_obj = _next_objective(exp_pid) if exp_pid else None
     llm_objective = "hide"          # 通常対人戦の既定（従来動作）
     llm_model = room.llm_model

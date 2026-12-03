@@ -57,8 +57,16 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     _assign = _load_json(ROOT / args.assignments, {})
-    assignments = _assign.get("participants", {})
-    groups = _assign.get("groups", {})
+    assignments = dict(_assign.get("participants", {}))
+    groups = {g: list(m) for g, m in _assign.get("groups", {}).items()}
+    # 実行時オートレジストの overlay（gitignore 下）をマージ
+    _overlay = _load_json(ROOT / "data" / "experiment" / "roster_extra.json", {})
+    assignments.update(_overlay.get("participants", {}))
+    for g, members in _overlay.get("groups", {}).items():
+        groups.setdefault(g, [])
+        for pid in members:
+            if pid not in groups[g]:
+                groups[g].append(pid)
     progress = _load_json(ROOT / args.progress, {})
 
     def group_of(pid):
