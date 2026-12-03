@@ -4,10 +4,11 @@ import json
 import os
 import random
 import string
+from datetime import datetime
 from pathlib import Path
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from engine.game_state import GameState, Role
 from engine.game_runner_async import AsyncGameRunner
@@ -15,6 +16,7 @@ from players.rule_based import RuleBasedCP
 from players.human_ws import HumanWSPlayer
 from players.llm_player import AsyncLLMPlayer
 from recorder.recorder import GameRecorder, player_type
+from judge.transcript import load_records, public_transcript, experiment_meta
 
 app = FastAPI()
 
@@ -173,6 +175,140 @@ async def create_room(host: str):
         code = gen_code()
     rooms[code] = Room(code, host)
     return {"code": code}
+
+
+# ── human judge（相互評価）エンドポイント ──────────────────────────────────
+# 参加学生が、自分がプレイしていない実験ゲームの記録を読み、5名を「人間らしい順」に
+# 1〜5位へ順位付けする。LLM judge と同一の公開記録・同一の構成情報を提示する。
+_HUMAN_EXP_DIR = Path(__file__).parent / "data" / "human_exp"
+_HUMAN_JUDGE_PATH = Path(__file__).parent / "data" / "experiment" / "human_judgments.jsonl"
+
+
+def _experiment_games() -> list[dict]:
+    """実験ゲーム（experiment=True かつ人間プレイヤーあり）の一覧。
+    返り値: [{game_id, participant_id, file, records}]（タイムスタンプ順）。"""
+    out = []
+    if not _HUMAN_EXP_DIR.exists():
+        return out
+    for f in sorted(_HUMAN_EXP_DIR.glob("*.jsonl")):
+        try:
+            recs = load_records(f)
+        except Exception:
+            continue
+        em = experiment_meta(recs)
+        if not em.get("experiment"):
+            continue
+        meta = next((r for r in recs if r.get("type") == "meta"), None)
+        if not meta:
+            continue
+        out.append({
+            "game_id": meta.get("game_id"),
+            "participant_id": em.get("participant_id"),
+            "file": str(f),
+            "records": recs,
+        })
+    return out
+
+
+def _load_human_judgments() -> list[dict]:
+    if not _HUMAN_JUDGE_PATH.exists():
+        return []
+    res = []
+    for l in _HUMAN_JUDGE_PATH.read_text(encoding="utf-8").splitlines():
+        if l.strip():
+            try:
+                res.append(json.loads(l))
+            except Exception:
+                pass
+    return res
+
+
+@app.get("/judge")
+async def judge_page():
+    return HTMLResponse((static_dir / "judge.html").read_text(encoding="utf-8"))
+
+
+@app.get("/judge/api/next")
+async def judge_next(judge_id: str):
+    """この評価者が次に判定すべき実験ゲームを1件返す（自分のゲーム・判定済みは除く）。
+    負荷分散のため、既存の human 判定が最も少ないゲームを優先する。"""
+    judge_id = (judge_id or "").strip()
+    games = _experiment_games()
+    judgments = _load_human_judgments()
+    judged_counts: dict[str, int] = {}
+    my_judged: set[str] = set()
+    for j in judgments:
+        gid = j.get("game_id")
+        judged_counts[gid] = judged_counts.get(gid, 0) + 1
+        if j.get("judge_id") == judge_id:
+            my_judged.add(gid)
+    total_assignable = [
+        g for g in games
+        if g["participant_id"] != judge_id          # 自分がプレイしたゲームは除外
+    ]
+    remaining = [g for g in total_assignable if g["game_id"] not in my_judged]
+    done_by_me = len(my_judged)
+    if not remaining:
+        return JSONResponse({
+            "done": True,
+            "done_by_me": done_by_me,
+            "assignable_total": len(total_assignable),
+        })
+    # 既存判定が最少 → タイムスタンプ順（ファイル名順）で安定選択
+    remaining.sort(key=lambda g: (judged_counts.get(g["game_id"], 0), g["file"]))
+    g = remaining[0]
+    pub = public_transcript(g["records"])
+    return JSONResponse({
+        "done": False,
+        "game_id": g["game_id"],
+        "players": pub["players"],
+        "statements": pub["statements"],
+        "votes": pub["votes"],
+        "executed": pub["executed"],
+        "composition": "5名のうち、ちょうど1名が人間・4名がAI（LLM）です。",
+        "done_by_me": done_by_me,
+        "assignable_total": len(total_assignable),
+    })
+
+
+@app.post("/judge/api/submit")
+async def judge_submit(req: Request):
+    """順位付けを1件保存する。body: {judge_id, game_id, ranking:[名前×5]}。"""
+    try:
+        body = await req.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "不正なリクエストです"}, status_code=400)
+    judge_id = str(body.get("judge_id", "")).strip()
+    game_id = str(body.get("game_id", "")).strip()
+    ranking = body.get("ranking")
+    if not judge_id or not game_id or not isinstance(ranking, list):
+        return JSONResponse({"ok": False, "error": "judge_id / game_id / ranking が必要です"},
+                            status_code=400)
+    # 妥当性：対象ゲームのプレイヤー5名の並べ替えであること
+    g = next((x for x in _experiment_games() if x["game_id"] == game_id), None)
+    if not g:
+        return JSONResponse({"ok": False, "error": "対象ゲームが見つかりません"}, status_code=404)
+    if g["participant_id"] == judge_id:
+        return JSONResponse({"ok": False, "error": "自分がプレイしたゲームは判定できません"},
+                            status_code=400)
+    players = public_transcript(g["records"])["players"]
+    clean = [str(x).strip() for x in ranking]
+    if sorted(clean) != sorted(players) or len(set(clean)) != len(players):
+        return JSONResponse({"ok": False, "error": "5名すべてを重複なく順位付けしてください"},
+                            status_code=400)
+    # 同じ評価者が同じゲームを二重判定していないか
+    for j in _load_human_judgments():
+        if j.get("judge_id") == judge_id and j.get("game_id") == game_id:
+            return JSONResponse({"ok": False, "error": "このゲームは既に判定済みです"},
+                                status_code=409)
+    _HUMAN_JUDGE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    rec = {
+        "judge_id": judge_id, "game_id": game_id, "ranking": clean,
+        "judged_at": datetime.now().strftime("%Y%m%d_%H%M%S"),
+    }
+    with open(_HUMAN_JUDGE_PATH, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return JSONResponse({"ok": True})
 
 
 async def _broadcast_postgame_lobby(room: "Room"):

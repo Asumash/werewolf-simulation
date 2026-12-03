@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>人狼 記録判定（human judge）</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#1a1d24; --panel2:#232733; --line:#333a48;
+    --fg:#e8eaf0; --muted:#9aa3b2; --accent:#6ea8fe; --accent2:#2b6cb0;
+    --ok:#48bb78; --warn:#f6ad55; --chip:#2d3340;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+    font-family:system-ui,"Segoe UI","Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif;
+    line-height:1.6;}
+  .wrap{max-width:760px;margin:0 auto;padding:16px;}
+  h1{font-size:1.25rem;margin:.2em 0 .1em}
+  .sub{color:var(--muted);font-size:.9rem;margin-bottom:12px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:14px;margin-bottom:14px;}
+  label{display:block;font-size:.85rem;color:var(--muted);margin-bottom:4px}
+  input[type=text]{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);
+    background:var(--panel2);color:var(--fg);font-size:1rem}
+  button{cursor:pointer;border:none;border-radius:8px;padding:10px 14px;font-size:.95rem;
+    background:var(--accent2);color:#fff}
+  button:hover{filter:brightness(1.1)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.ghost{background:var(--chip);color:var(--fg);border:1px solid var(--line)}
+  .hidden{display:none}
+  .note{background:var(--panel2);border-left:3px solid var(--accent);padding:8px 12px;
+    border-radius:6px;color:var(--fg);font-size:.9rem;margin-bottom:10px}
+  .transcript{background:var(--panel2);border-radius:8px;padding:10px 12px;max-height:46vh;
+    overflow:auto;font-size:.92rem}
+  .st{padding:2px 0;border-bottom:1px dashed #2a2f3a}
+  .st:last-child{border-bottom:none}
+  .sp{color:var(--accent);font-weight:600}
+  .votes{color:var(--muted);font-size:.86rem;margin-top:8px}
+  .players{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+  .pbtn{background:var(--chip);border:1px solid var(--line);color:var(--fg);
+    padding:10px 14px;border-radius:999px;font-size:1rem;position:relative}
+  .pbtn.picked{background:var(--accent2);border-color:var(--accent);color:#fff}
+  .rankbadge{display:inline-block;min-width:22px;height:22px;line-height:22px;text-align:center;
+    background:#fff;color:#1a1d24;border-radius:50%;font-weight:700;font-size:.8rem;margin-right:6px}
+  .ranklist{margin:8px 0}
+  .rankrow{display:flex;align-items:center;gap:8px;padding:4px 0}
+  .rnum{width:26px;height:26px;line-height:26px;text-align:center;border-radius:50%;
+    background:var(--accent);color:#0f1115;font-weight:700}
+  .rname{font-size:1rem}
+  .bar{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
+  .prog{color:var(--muted);font-size:.86rem}
+  .msg{margin-top:8px;font-size:.9rem}
+  .msg.err{color:var(--warn)} .msg.ok{color:var(--ok)}
+  .done{text-align:center;padding:30px 10px}
+  .done .big{font-size:1.4rem;margin-bottom:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>ゲーム記録の判定（human judge）</h1>
+  <div class="sub">記録を読み、5名を「人間である可能性が高い順」に1位〜5位へ並べます。</div>
+
+  <!-- 1) ログイン -->
+  <div id="loginPanel" class="panel">
+    <label for="jid">判定者ID（＝あなたの参加者ID。例 S03）</label>
+    <input id="jid" type="text" autocomplete="off" placeholder="S03" />
+    <div class="bar">
+      <button id="startBtn">判定を始める</button>
+    </div>
+    <div id="loginMsg" class="msg"></div>
+  </div>
+
+  <!-- 2) 判定 -->
+  <div id="judgePanel" class="panel hidden">
+    <div class="note" id="compNote"></div>
+    <div class="prog" id="progText"></div>
+
+    <div style="margin:8px 0 4px;font-weight:600">議論と投票</div>
+    <div class="transcript" id="transcript"></div>
+
+    <div style="margin:14px 0 2px;font-weight:600">
+      人間らしいと思う順にタップ（1位＝最も人間らしい）
+    </div>
+    <div class="players" id="players"></div>
+
+    <div class="ranklist" id="ranklist"></div>
+
+    <div class="bar">
+      <button id="resetBtn" class="ghost">並べ直す</button>
+      <button id="submitBtn" disabled>この順位を送信</button>
+      <span class="prog" id="pickHint"></span>
+    </div>
+    <div id="judgeMsg" class="msg"></div>
+  </div>
+
+  <!-- 3) 完了 -->
+  <div id="donePanel" class="panel hidden">
+    <div class="done">
+      <div class="big">判定が完了しました 🎉</div>
+      <div class="prog" id="doneText"></div>
+      <div class="bar" style="justify-content:center">
+        <button id="againBtn" class="ghost">再読み込み</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const S = { jid:"", game:null, picks:[] };
+
+function el(id){ return document.getElementById(id); }
+function show(id){ el(id).classList.remove("hidden"); }
+function hide(id){ el(id).classList.add("hidden"); }
+
+async function getJSON(url){ const r = await fetch(url); return r.json(); }
+async function postJSON(url, body){
+  const r = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(body)});
+  return { status:r.status, data: await r.json() };
+}
+
+el("startBtn").onclick = async () => {
+  const jid = el("jid").value.trim();
+  if(!jid){ el("loginMsg").className="msg err"; el("loginMsg").textContent="IDを入力してください"; return; }
+  S.jid = jid;
+  hide("loginPanel");
+  await loadNext();
+};
+
+async function loadNext(){
+  hide("donePanel"); show("judgePanel");
+  el("judgeMsg").textContent = "";
+  const d = await getJSON(`/judge/api/next?judge_id=${encodeURIComponent(S.jid)}`);
+  if(d.done){
+    hide("judgePanel"); show("donePanel");
+    el("doneText").textContent =
+      `${S.jid} さんの判定: ${d.done_by_me} 件 / 割当可能 ${d.assignable_total} 件。ご協力ありがとうございました。`;
+    return;
+  }
+  S.game = d; S.picks = [];
+  el("compNote").textContent = "前提：" + d.composition;
+  el("progText").textContent =
+    `判定者 ${S.jid} ／ これまで ${d.done_by_me} 件判定（割当可能 ${d.assignable_total} 件）`;
+  renderTranscript(d);
+  renderPlayers();
+  renderPicks();
+}
+
+function renderTranscript(d){
+  const t = el("transcript");
+  let html = "";
+  if(d.statements && d.statements.length){
+    for(const s of d.statements){
+      html += `<div class="st"><span class="sp">${esc(s.speaker)}</span>：${esc(s.text)}</div>`;
+    }
+  } else {
+    html += `<div class="st">（発言なし）</div>`;
+  }
+  let v = "";
+  if(d.votes && d.votes.length){
+    v = "投票　" + d.votes.map(x => `${esc(x.voter)}→${esc(x.target)}`).join("　/　");
+  }
+  if(d.executed && d.executed.length){
+    v += (v?"　｜　":"") + "処刑：" + d.executed.map(esc).join("・");
+  }
+  if(v) html += `<div class="votes">${v}</div>`;
+  t.innerHTML = html;
+}
+
+function renderPlayers(){
+  const box = el("players");
+  box.innerHTML = "";
+  for(const name of S.game.players){
+    const b = document.createElement("button");
+    b.className = "pbtn";
+    const idx = S.picks.indexOf(name);
+    if(idx >= 0){ b.classList.add("picked");
+      b.innerHTML = `<span class="rankbadge">${idx+1}</span>${esc(name)}`; }
+    else { b.textContent = name; }
+    b.onclick = () => togglePick(name);
+    box.appendChild(b);
+  }
+}
+
+function togglePick(name){
+  const i = S.picks.indexOf(name);
+  if(i >= 0) S.picks.splice(i, 1);   // もう一度押すと取り消し
+  else S.picks.push(name);
+  renderPlayers(); renderPicks();
+}
+
+function renderPicks(){
+  const list = el("ranklist");
+  list.innerHTML = "";
+  S.picks.forEach((name, i) => {
+    const row = document.createElement("div");
+    row.className = "rankrow";
+    row.innerHTML = `<span class="rnum">${i+1}</span><span class="rname">${esc(name)}</span>`;
+    list.appendChild(row);
+  });
+  const total = S.game.players.length;
+  const done = S.picks.length === total;
+  el("submitBtn").disabled = !done;
+  el("pickHint").textContent = done ? "そろいました。送信できます。"
+    : `残り ${total - S.picks.length} 名（1位＝最も人間らしい）`;
+}
+
+el("resetBtn").onclick = () => { S.picks = []; renderPlayers(); renderPicks();
+  el("judgeMsg").textContent = ""; };
+
+el("submitBtn").onclick = async () => {
+  if(S.picks.length !== S.game.players.length) return;
+  el("submitBtn").disabled = true;
+  const { status, data } = await postJSON("/judge/api/submit",
+    { judge_id:S.jid, game_id:S.game.game_id, ranking:S.picks });
+  if(data.ok){
+    el("judgeMsg").className = "msg ok"; el("judgeMsg").textContent = "保存しました。次の記録へ…";
+    setTimeout(loadNext, 500);
+  } else {
+    el("judgeMsg").className = "msg err";
+    el("judgeMsg").textContent = (data.error || "送信に失敗しました") + "（状態 " + status + "）";
+    el("submitBtn").disabled = false;
+  }
+};
+
+el("againBtn").onclick = loadNext;
+
+function esc(s){ return String(s).replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+</script>
+</body>
+</html>
