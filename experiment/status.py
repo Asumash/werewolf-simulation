@@ -52,11 +52,20 @@ def main(argv=None):
     ap.add_argument("--games", default="data/human_exp")
     ap.add_argument("--assignments", default="experiment/assignments.json")
     ap.add_argument("--progress", default="data/experiment/progress.json")
+    ap.add_argument("--judgments", default="data/experiment/human_judgments.jsonl")
     ap.add_argument("--bad", action="store_true", help="フォールバック混入ゲームの一覧を表示")
     args = ap.parse_args(argv)
 
-    assignments = _load_json(ROOT / args.assignments, {}).get("participants", {})
+    _assign = _load_json(ROOT / args.assignments, {})
+    assignments = _assign.get("participants", {})
+    groups = _assign.get("groups", {})
     progress = _load_json(ROOT / args.progress, {})
+
+    def group_of(pid):
+        for g, members in groups.items():
+            if pid in members:
+                return g
+        return None
 
     # 記録ゲームの走査
     games = []
@@ -71,8 +80,10 @@ def main(argv=None):
             if not em.get("experiment"):
                 continue
             fb = game_fallbacks(recs)
+            meta = next(r for r in recs if r.get("type") == "meta")
             games.append({
                 "file": f.name,
+                "game_id": meta.get("game_id"),
                 "participant": em.get("participant_id"),
                 "objective": em.get("objective"),
                 "game_index": em.get("game_index"),
@@ -100,7 +111,7 @@ def main(argv=None):
         done_clean[p][o] += 1
 
     print("[参加者ごとの進捗]（有効ゲームで集計。各目標 ≥1 で完了）")
-    print(f"  {'ID':<5} {'win':>4} {'hide':>5} {'both':>5}  次の目標/状態")
+    print(f"  {'ID':<5} {'G':<3} {'win':>4} {'hide':>5} {'both':>5}  次の目標/状態")
     all_ids = sorted(set(assignments) | set(done_clean) | set(progress))
     if not all_ids:
         print("  （まだ記録も割当もありません）")
@@ -108,17 +119,52 @@ def main(argv=None):
         d = done_clean.get(pid, {})
         w, h, b = d.get("win", 0), d.get("hide", 0), d.get("both", 0)
         has_all = all(d.get(o, 0) >= 1 for o in OBJ_ORDER)
+        grp = group_of(pid) or "-"
         if pid in assignments:
             nxt = _next_objective(pid, assignments, progress)
             state = "✓ 3目標達成" if has_all else (f"次: {nxt}" if nxt else "割当消化済")
         else:
             state = "（割当表になし）"
-        print(f"  {pid:<5} {w:>4} {h:>5} {b:>5}  {state}")
+        print(f"  {pid:<5} {grp:<3} {w:>4} {h:>5} {b:>5}  {state}")
 
     # 全体の目標別有効数
     print()
     tot = {o: sum(done_clean.get(p, {}).get(o, 0) for p in done_clean) for o in OBJ_ORDER}
     print("[目標別の有効ゲーム数] " + " / ".join(f"{o}={tot[o]}" for o in OBJ_ORDER))
+
+    # 判定（human judge）カバレッジ：各有効試合が何件判定されたか（グループ別）
+    judgments = []
+    jpath = ROOT / args.judgments
+    if jpath.exists():
+        for l in jpath.read_text(encoding="utf-8").splitlines():
+            if l.strip():
+                try:
+                    judgments.append(json.loads(l))
+                except Exception:
+                    pass
+    jcount: dict[str, int] = {}
+    for j in judgments:
+        gid = j.get("game_id")
+        if gid:
+            jcount[gid] = jcount.get(gid, 0) + 1
+
+    if groups:
+        print()
+        print("[判定カバレッジ]（有効試合が相手グループから何件判定されたか）")
+        for grp in sorted(groups):
+            members = set(groups.get(grp, []))
+            grp_games = [g for g in clean if g["participant"] in members]
+            counts = [jcount.get(g["game_id"], 0) for g in grp_games]
+            n = len(grp_games)
+            judged = sum(1 for c in counts if c > 0)
+            total = sum(counts)
+            avg = (total / n) if n else 0
+            print(f"  {grp} がプレイした有効試合: {n} 件 ／ 判定済み {judged} 件 "
+                  f"／ 判定延べ {total} 件（平均 {avg:.1f}/試合）")
+        # まだ1件も判定されていない有効試合
+        un = [g for g in clean if jcount.get(g["game_id"], 0) == 0]
+        if un and judgments:
+            print(f"  未判定の有効試合: {len(un)} 件（相手グループの判定待ち）")
 
     if bad:
         print()

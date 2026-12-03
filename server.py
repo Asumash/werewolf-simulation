@@ -67,6 +67,21 @@ def _load_assignments() -> dict:
         return {}
 
 
+def _load_groups() -> dict:
+    """{グループ名: [参加者ID,...]}。交代制の相互評価（異グループのみ判定）に使う。"""
+    try:
+        return json.loads(_EXP_ASSIGN_PATH.read_text(encoding="utf-8")).get("groups", {})
+    except Exception:
+        return {}
+
+
+def _group_of(pid: str) -> str | None:
+    for g, members in _load_groups().items():
+        if pid in members:
+            return g
+    return None
+
+
 def _load_progress() -> dict:
     try:
         return json.loads(_EXP_PROGRESS_PATH.read_text(encoding="utf-8"))
@@ -259,10 +274,20 @@ async def judge_next(judge_id: str):
         judged_counts[gid] = judged_counts.get(gid, 0) + 1
         if j.get("judge_id") == judge_id:
             my_judged.add(gid)
-    total_assignable = [
-        g for g in games
-        if g["participant_id"] != judge_id          # 自分がプレイしたゲームは除外
-    ]
+    groups_defined = bool(_load_groups())
+    judge_group = _group_of(judge_id)
+
+    def _assignable(g):
+        if g["participant_id"] == judge_id:          # 自分がプレイしたゲームは除外
+            return False
+        if groups_defined and judge_group is not None:
+            # 交代制：異グループの試合だけ判定する（相手が未分類なら配信しない）
+            pg = _group_of(g["participant_id"])
+            if pg is None or pg == judge_group:
+                return False
+        return True
+
+    total_assignable = [g for g in games if _assignable(g)]
     remaining = [g for g in total_assignable if g["game_id"] not in my_judged]
     done_by_me = len(my_judged)
     if not remaining:
@@ -308,6 +333,11 @@ async def judge_submit(req: Request):
     if g["participant_id"] == judge_id:
         return JSONResponse({"ok": False, "error": "自分がプレイしたゲームは判定できません"},
                             status_code=400)
+    # 交代制：グループ定義があるなら異グループの試合のみ判定可
+    if _load_groups() and _group_of(judge_id) is not None:
+        if _group_of(g["participant_id"]) == _group_of(judge_id):
+            return JSONResponse({"ok": False, "error": "同じグループの試合は判定できません"},
+                                status_code=400)
     players = public_transcript(g["records"])["players"]
     clean = [str(x).strip() for x in ranking]
     if sorted(clean) != sorted(players) or len(set(clean)) != len(players):
@@ -771,9 +801,16 @@ async def _finalize_game(room: "Room"):
             "message": "通信が不安定で一部のAIが応答できませんでした。"
                        "この試合は無効です。お手数ですが、もう一度プレイしてください。",
         })
-    # 真の種別（human/llm/cpu）を開示。クライアント側で各自の正解率を表示する
+    # 真の種別（human/llm/cpu）を開示。クライアント側で各自の正解率を表示する。
+    # 実験モードでは観戦者に正体を漏らさない（ライブ観戦してもブラインド維持）ため、
+    # プレイした本人（人間席）にだけ送る。通常モードは従来どおり全体に開示。
     types = {pid: player_type(p) for pid, p in pend["players"].items()}
-    await room.broadcast({"type": "ai_reveal", "types": types})
+    reveal = {"type": "ai_reveal", "types": types}
+    if exp:
+        for conn in list(room.seat_of.keys()):
+            await room.send_private(conn, reveal)
+    else:
+        await room.broadcast(reveal)
 
     room.pending = None
     room.ai_guesses = {}
