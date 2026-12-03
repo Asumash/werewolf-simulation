@@ -1,0 +1,55 @@
+{
+  "participants": {
+    "S01": [
+      "win",
+      "hide",
+      "both"
+    ],
+    "S02": [
+      "hide",
+      "both",
+      "win"
+    ],
+    "S03": [
+      "both",
+      "win",
+      "hide"
+    ],
+    "S04": [
+      "win",
+      "both",
+      "hide"
+    ],
+    "S05": [
+      "both",
+      "hide",
+      "win"
+    ],
+    "S06": [
+      "hide",
+      "win",
+      "both"
+    ],
+    "S07": [
+      "win",
+      "hide",
+      "both"
+    ],
+    "S08": [
+      "hide",
+      "both",
+      "win"
+    ],
+    "S09": [
+      "both",
+      "win",
+      "hide"
+    ],
+    "S10": [
+      "hide",
+      "win",
+      "both"
+    ]
+  },
+  "note": "各参加者は3ゲームを上から順に実施。目標は学生に開示しない（サーバが自動設定）。"
+}

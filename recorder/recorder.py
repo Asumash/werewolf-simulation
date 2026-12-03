@@ -43,12 +43,14 @@ class GameRecorder:
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def save(self, state: GameState, result: dict, players: dict | None = None,
-             extra_records: list[dict] | None = None) -> Path:
+             extra_records: list[dict] | None = None,
+             extra_meta: dict | None = None) -> Path:
         """1ゲームを JSONL で保存する。
 
         players: {player_id: プレイヤーオブジェクト} を渡すと、各プレイヤーの
         種別（human/cpu/llm）とモデル名も記録する（human/CPU/LLM 共通スキーマ）。
         extra_records: 末尾に追記する追加レコード（例: 対人戦の ai_guess 判定）。
+        extra_meta: meta レコードに統合する追加フィールド（例: 実験の participant_id/objective）。
         """
         game_id = str(uuid.uuid4())[:8]
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -79,7 +81,7 @@ class GameRecorder:
         records = []
 
         # ゲームメタデータ
-        records.append({
+        meta_record = {
             "type": "meta",
             "schema_version": self.SCHEMA_VERSION,
             "game_id": game_id,
@@ -94,7 +96,10 @@ class GameRecorder:
             },
             "graveyard": [r.value for r in state.graveyard],
             "result": result,
-        })
+        }
+        if extra_meta:
+            meta_record.update(extra_meta)
+        records.append(meta_record)
 
         # 発言ログ（学習データ・分析用）
         for order, turn in enumerate(state.discussion_log):

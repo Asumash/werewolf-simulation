@@ -32,6 +32,51 @@ _NEUTRAL_POOL = [
     "かえで", "つむぎ", "あかり", "ゆうと", "いつき", "ののか", "はるき",
 ]
 
+# ── 実験モード（参加者ID→目標の自動割当） ──────────────────────────────────
+# experiment/assignments.json の participants を読み、進捗を data/experiment/progress.json に保存。
+# 参加者ID（例 S03）で入室したホストには、割当表の未実施の目標を自動設定し、
+# 相手を opus-4.5 × style_nonudge に固定して記録する（目標は学生に開示しない）。
+_EXP_MODEL = "anthropic/claude-opus-4.5"
+_EXP_ASSIGN_PATH = Path(__file__).parent / "experiment" / "assignments.json"
+_EXP_PROGRESS_PATH = Path(__file__).parent / "data" / "experiment" / "progress.json"
+
+
+def _load_assignments() -> dict:
+    try:
+        return json.loads(_EXP_ASSIGN_PATH.read_text(encoding="utf-8")).get("participants", {})
+    except Exception:
+        return {}
+
+
+def _load_progress() -> dict:
+    try:
+        return json.loads(_EXP_PROGRESS_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_progress(prog: dict):
+    _EXP_PROGRESS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _EXP_PROGRESS_PATH.write_text(json.dumps(prog, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _next_objective(pid: str) -> str | None:
+    """参加者の割当順の中で、未実施の次の目標を返す。全て実施済みなら None。"""
+    seq = _load_assignments().get(pid)
+    if not seq:
+        return None
+    done = _load_progress().get(pid, [])
+    done_counts: dict[str, int] = {}
+    for o in done:
+        done_counts[o] = done_counts.get(o, 0) + 1
+    # 割当順に、まだ消化していない最初の目標を選ぶ（同目標の重複にも対応）
+    seen: dict[str, int] = {}
+    for o in seq:
+        seen[o] = seen.get(o, 0) + 1
+        if seen[o] > done_counts.get(o, 0):
+            return o
+    return None  # 全て実施済み
+
 
 def gen_code() -> str:
     return "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
@@ -67,6 +112,7 @@ class Room:
         # ゲーム終了後の記録保留とAI当て判定の収集
         self.pending: dict | None = None        # {state, result, players, human_seats}
         self.ai_guesses: dict[str, dict] = {}   # 中立席名(人間) → {相手席: "ai"/"human"}
+        self._exp: dict | None = None           # 実験モード時 {pid, objective}
 
     async def broadcast(self, msg: dict):
         data = json.dumps(msg, ensure_ascii=False)
@@ -402,14 +448,42 @@ async def _run_game(room: Room):
     human_ids = room.player_list()
     ai_slots = max(0, 5 - len(human_ids))
 
-    # AI席を LLM と ルールベースCP に振り分ける
-    llm_n = min(room.llm_count, ai_slots)
-    if llm_n > 0 and not os.environ.get("OPENROUTER_API_KEY"):
-        await room.broadcast({
-            "type": "system",
-            "message": "OPENROUTER_API_KEY が未設定のため、LLMをCPUに置き換えました。",
-        })
-        llm_n = 0
+    # 実験モード判定：ホスト名が参加者ID（割当表にあり、未実施の目標が残る）なら自動設定
+    room._exp = None
+    exp_pid = room.host if room.host in _load_assignments() else None
+    exp_obj = _next_objective(exp_pid) if exp_pid else None
+    llm_objective = "hide"          # 通常対人戦の既定（従来動作）
+    llm_model = room.llm_model
+
+    if exp_pid and not exp_obj:
+        # 参加者だが3ゲーム実施済み → 開始せず終了を通知
+        await room.broadcast({"type": "system",
+                              "message": "全3ゲーム実施済みです。ご協力ありがとうございました。"})
+        room.started = False
+        await _broadcast_postgame_lobby(room)
+        return
+
+    if exp_pid and exp_obj:
+        # 実験モード：全AI席を opus-4.5 × style_nonudge × 割当目標に固定
+        if not os.environ.get("OPENROUTER_API_KEY"):
+            await room.broadcast({"type": "system",
+                                  "message": "OPENROUTER_API_KEY が未設定のため実験モードを開始できません。"})
+            room.started = False
+            await _broadcast_postgame_lobby(room)
+            return
+        llm_n = ai_slots
+        llm_model = _EXP_MODEL
+        llm_objective = exp_obj
+        room._exp = {"pid": exp_pid, "objective": exp_obj}
+    else:
+        # 通常モード：AI席を LLM と ルールベースCP に振り分ける
+        llm_n = min(room.llm_count, ai_slots)
+        if llm_n > 0 and not os.environ.get("OPENROUTER_API_KEY"):
+            await room.broadcast({
+                "type": "system",
+                "message": "OPENROUTER_API_KEY が未設定のため、LLMをCPUに置き換えました。",
+            })
+            llm_n = 0
 
     # 検出実験の妥当性のため、全席を均一の中立名にする（人間/AIを名前で見分けられないように）。
     # 内部ロスターを席種別で作り、席順もシャッフルしてから中立名をランダム付与する。
@@ -436,10 +510,10 @@ async def _run_game(room: Room):
             room.seat_of[conn] = seat
             room.conn_of_seat[seat] = conn
         elif typ == "llm":
-            # 実験13の推奨構成：話し方のみ(style_nonudge) + hide目的
-            p = AsyncLLMPlayer(seat, model=room.llm_model,
+            # 推奨構成：話し方のみ(style_nonudge) + 目標(既定hide／実験モードは割当目標)
+            p = AsyncLLMPlayer(seat, model=llm_model,
                                style_only=True, drop_co_nudge=True,
-                               objective="hide", cond="style_nonudge")
+                               objective=llm_objective, cond="style_nonudge")
         else:
             p = RuleBasedCP(seat)
         players.append(p)
@@ -514,11 +588,27 @@ async def _finalize_game(room: "Room"):
         {"type": "ai_guess", "guesser": seat, "guesser_type": "human", "guesses": guesses}
         for seat, guesses in room.ai_guesses.items()
     ]
+    # 実験モードのメタ情報（参加者ID・目標・ゲーム番号）
+    exp = getattr(room, "_exp", None)
+    extra_meta = None
+    if exp:
+        done = _load_progress().get(exp["pid"], [])
+        extra_meta = {"experiment": True, "participant_id": exp["pid"],
+                      "objective": exp["objective"], "game_index": len(done) + 1}
+    saved = False
     try:
         rec = GameRecorder(output_dir="data/human_exp")
-        rec.save(pend["state"], pend["result"], pend["players"], extra_records=extra)
+        rec.save(pend["state"], pend["result"], pend["players"],
+                 extra_records=extra, extra_meta=extra_meta)
+        saved = True
     except Exception as e:
         print(f"[human_exp] 記録に失敗: {type(e).__name__}: {e}")
+    # 実験の進捗を更新（保存成功時のみ・1ゲーム1回）
+    if exp and saved:
+        prog = _load_progress()
+        prog.setdefault(exp["pid"], []).append(exp["objective"])
+        _save_progress(prog)
+        room._exp = None
     # 真の種別（human/llm/cpu）を開示。クライアント側で各自の正解率を表示する
     types = {pid: player_type(p) for pid, p in pend["players"].items()}
     await room.broadcast({"type": "ai_reveal", "types": types})
