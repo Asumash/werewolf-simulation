@@ -42,6 +42,23 @@ _EXP_MODEL = "anthropic/claude-opus-4.5"
 _EXP_ASSIGN_PATH = Path(__file__).parent / "experiment" / "assignments.json"
 _EXP_PROGRESS_PATH = Path(__file__).parent / "data" / "experiment" / "progress.json"
 
+# フォールバック（API失敗）検出キー。混入したゲームは実験として無効扱いにする。
+_FALLBACK_STMT = "少し様子を見ます。"
+_FALLBACK_REASON = "API失敗のためフォールバック"
+
+
+def _count_llm_fallbacks(state, players: dict) -> int:
+    """LLM席の発言のうち、API失敗フォールバックに落ちた数を数える（>0 で無効）。"""
+    n = 0
+    for turn in state.discussion_log:
+        p = players.get(turn.player_id)
+        if p is None or player_type(p) != "llm":
+            continue
+        if (getattr(turn, "reasoning", "") == _FALLBACK_REASON
+                or getattr(turn, "statement", "") == _FALLBACK_STMT):
+            n += 1
+    return n
+
 
 def _load_assignments() -> dict:
     try:
@@ -739,12 +756,21 @@ async def _finalize_game(room: "Room"):
         saved = True
     except Exception as e:
         print(f"[human_exp] 記録に失敗: {type(e).__name__}: {e}")
-    # 実験の進捗を更新（保存成功時のみ・1ゲーム1回）
-    if exp and saved:
+    # フォールバック混入なら実験として無効：進捗を進めず、同じ目標を再提供する
+    fb = _count_llm_fallbacks(pend["state"], pend["players"]) if exp else 0
+    # 実験の進捗を更新（保存成功 かつ フォールバック無しのときのみ・1ゲーム1回）
+    if exp and saved and fb == 0:
         prog = _load_progress()
         prog.setdefault(exp["pid"], []).append(exp["objective"])
         _save_progress(prog)
         room._exp = None
+    elif exp and fb > 0:
+        # 記録は残す（監査用）が進捗は進めない。学生には目標を伏せたまま再プレイを促す。
+        await room.broadcast({
+            "type": "system",
+            "message": "通信が不安定で一部のAIが応答できませんでした。"
+                       "この試合は無効です。お手数ですが、もう一度プレイしてください。",
+        })
     # 真の種別（human/llm/cpu）を開示。クライアント側で各自の正解率を表示する
     types = {pid: player_type(p) for pid, p in pend["players"].items()}
     await room.broadcast({"type": "ai_reveal", "types": types})
