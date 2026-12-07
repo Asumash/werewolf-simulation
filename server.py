@@ -67,8 +67,14 @@ def _read_json(path: Path, default):
 
 
 def _exp_state() -> dict:
-    """開始ゲートの状態 {started: bool, started_at: float}。永続化し、再起動後も開始状態を保つ。"""
+    """開始ゲートの状態 {started: bool, started_at: float, max_concurrent: int}。
+    永続化し、再起動後も開始状態・同時上限を保つ。"""
     return _read_json(_EXP_STATE_PATH, {"started": False})
+
+
+def _exp_save_state(st: dict):
+    _EXP_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _EXP_STATE_PATH.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _exp_set_started(started: bool):
@@ -78,8 +84,23 @@ def _exp_set_started(started: bool):
         st["started_at"] = time.time()
     if not started:
         st.pop("started_at", None)
-    _EXP_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _EXP_STATE_PATH.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+    _exp_save_state(st)
+
+
+def _exp_get_limit() -> int:
+    """同時進行ゲーム上限。管理画面で変更していればその値、無ければ環境変数の既定。"""
+    v = _exp_state().get("max_concurrent")
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return _EXP_MAX_CONCURRENT
+    return max(1, v)
+
+
+def _exp_set_limit(n: int):
+    st = _exp_state()
+    st["max_concurrent"] = max(1, int(n))
+    _exp_save_state(st)
 
 
 def _exp_touch(pid: str):
@@ -516,7 +537,7 @@ async def exp_next_task(pid: str):
                              "message": "実施者の開始をお待ちください。参加者が揃うまでお待ちいただきます。"})
     next_obj = _next_objective(pid)
     play_available = next_obj is not None
-    cap_ok = _active_exp_count() < _EXP_MAX_CONCURRENT
+    cap_ok = _active_exp_count() < _exp_get_limit()
     played = len(_load_progress().get(pid, []))
     judged = sum(1 for j in _load_human_judgments() if j.get("judge_id") == pid)
     judge_list = _exp_judgeable_for(pid)
@@ -565,6 +586,7 @@ async def exp_admin_status():
         "connected": len(conn),
         "participants": conn,
         "active_games": _active_exp_count(),
+        "max_concurrent": _exp_get_limit(),
         "admin_key_required": bool(_EXP_ADMIN_KEY),
     })
 
@@ -577,6 +599,22 @@ async def exp_admin_start(req: Request):
         return JSONResponse({"ok": False, "error": "管理キーが違います"}, status_code=403)
     _exp_set_started(True)
     return JSONResponse({"ok": True, "started": True})
+
+
+@app.post("/exp/api/admin/set-limit")
+async def exp_admin_set_limit(req: Request):
+    """同時進行ゲーム数の上限を変更する（即時反映・永続化）。"""
+    body = await _req_json_safe(req)
+    if not _admin_key_ok(body.get("key")):
+        return JSONResponse({"ok": False, "error": "管理キーが違います"}, status_code=403)
+    try:
+        n = int(body.get("value"))
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "error": "数値を指定してください"}, status_code=400)
+    if n < 1 or n > 50:
+        return JSONResponse({"ok": False, "error": "上限は1〜50の範囲で指定してください"}, status_code=400)
+    _exp_set_limit(n)
+    return JSONResponse({"ok": True, "max_concurrent": _exp_get_limit()})
 
 
 @app.post("/exp/api/admin/reset")
