@@ -1138,11 +1138,14 @@ async def _run_game(room: Room):
         "players": {p.player_id: p for p in players},
     }
     room.ai_guesses = {}
-    if room.conn_of_seat:  # 人間がいる
+    # 実験モードでは対戦相手が全員LLM確定なので、試合後の「AI当て」(ai_guess)は行わず
+    # そのまま確定する（自分の相手の判定は不要。メインの他試合判定は別途 /exp で行う）。
+    exp_mode = getattr(room, "_exp", None) is not None
+    if room.conn_of_seat and not exp_mode:  # 人間がいて、AI当てを行うモード
         for conn, seat in room.seat_of.items():
             others = [s for s in all_ids if s != seat]
             await room.send_private(conn, {"type": "ai_guess_request", "seats": others})
-    else:  # 人間不在（観戦のみ等）→ そのまま確定
+    else:  # 実験モード（AI当て不要）／人間不在（観戦のみ等）→ そのまま確定
         await _finalize_game(room)
 
 
