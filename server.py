@@ -5,6 +5,7 @@ import os
 import itertools
 import random
 import re
+import shutil
 import string
 import time
 from datetime import datetime
@@ -101,6 +102,44 @@ def _exp_set_limit(n: int):
     st = _exp_state()
     st["max_concurrent"] = max(1, int(n))
     _exp_save_state(st)
+
+
+def _exp_pending_game_count() -> int:
+    """現在 data/human_exp にある記録ファイル数（＝判定対象になりうる既存ゲーム数）。
+    開始前にこれが多いなら、テスト等の過去ログが残っているサイン。"""
+    if not _HUMAN_EXP_DIR.exists():
+        return 0
+    return sum(1 for _ in _HUMAN_EXP_DIR.glob("*.jsonl"))
+
+
+def _exp_new_run() -> dict:
+    """現在の回のデータ（記録・進捗・判定・追加割当）を data/archive/ へ退避し、まっさらにする。
+    過去/テストのログを本番の判定対象から完全に外すための操作。削除ではなく移動（復元可能）。
+    同時上限の設定は引き継ぐ。"""
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    arc = _EXP_ARCHIVE_DIR / f"run_{ts}"
+    moved_games = 0
+    if _HUMAN_EXP_DIR.exists():
+        dest = arc / "human_exp"
+        for f in _HUMAN_EXP_DIR.glob("*.jsonl"):
+            dest.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(f), str(dest / f.name))
+            moved_games += 1
+    moved_files = 0
+    for p in (_EXP_PROGRESS_PATH, _HUMAN_JUDGE_PATH, _EXP_ROSTER_PATH):
+        if p.exists():
+            arc.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(p), str(arc / p.name))
+            moved_files += 1
+    # ゲートは開始前へ。同時上限だけ引き継ぐ。
+    keep_limit = _exp_state().get("max_concurrent")
+    new_st: dict = {"started": False}
+    if keep_limit is not None:
+        new_st["max_concurrent"] = keep_limit
+    _exp_save_state(new_st)
+    _EXP_SEEN.clear()
+    return {"archived_to": str(arc) if (moved_games or moved_files) else None,
+            "games": moved_games, "files": moved_files}
 
 
 def _exp_touch(pid: str):
@@ -338,6 +377,7 @@ async def create_room(host: str, practice: int = 0):
 # 1〜5位へ順位付けする。LLM judge と同一の公開記録・同一の構成情報を提示する。
 _HUMAN_EXP_DIR = Path(__file__).parent / "data" / "human_exp"
 _HUMAN_JUDGE_PATH = Path(__file__).parent / "data" / "experiment" / "human_judgments.jsonl"
+_EXP_ARCHIVE_DIR = Path(__file__).parent / "data" / "archive"
 
 
 def _experiment_games() -> list[dict]:
@@ -587,6 +627,7 @@ async def exp_admin_status():
         "participants": conn,
         "active_games": _active_exp_count(),
         "max_concurrent": _exp_get_limit(),
+        "pending_games": _exp_pending_game_count(),
         "admin_key_required": bool(_EXP_ADMIN_KEY),
     })
 
@@ -626,6 +667,17 @@ async def exp_admin_reset(req: Request):
     _exp_set_started(False)
     _EXP_SEEN.clear()
     return JSONResponse({"ok": True, "started": False})
+
+
+@app.post("/exp/api/admin/new-run")
+async def exp_admin_new_run(req: Request):
+    """新しい回を始める：現在の記録・進捗・判定・追加割当を archive へ退避し、まっさらにする。
+    テスト等の過去ログを本番の判定対象から外すために使う（削除ではなく移動）。"""
+    body = await _req_json_safe(req)
+    if not _admin_key_ok(body.get("key")):
+        return JSONResponse({"ok": False, "error": "管理キーが違います"}, status_code=403)
+    info = _exp_new_run()
+    return JSONResponse({"ok": True, **info})
 
 
 async def _req_json_safe(req: Request) -> dict:

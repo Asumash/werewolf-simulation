@@ -31,12 +31,19 @@
   .msg{margin-top:8px;font-size:.9rem;min-height:1.2em}
   .msg.err{color:var(--warn)} .msg.ok{color:var(--ok)}
   .hint{color:var(--muted);font-size:.85rem}
+  .hidden{display:none}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>🛠 実施者コンソール（開始ゲート）</h1>
   <div class="hint">このページは<b>実施者のみ</b>が開いてください。参加者には <code>/exp</code> のURLとIDだけを配布します。</div>
+
+  <div id="pendingWarn" class="panel hidden" style="border-color:#8a6d1a;background:#2a2410">
+    <div style="font-weight:700;color:var(--warn)">⚠ 既存のゲーム記録が <span id="pendingNum">0</span> 件あります</div>
+    <div class="hint">テストや前回の記録が残っています。これらは<b>本番の判定対象に含まれます</b>。
+      過去ログなら、開始前に下の「🔄 新しい回を始める」で退避してください。</div>
+  </div>
 
   <div class="panel">
     <div class="stat">
@@ -75,8 +82,21 @@
     <div id="limitMsg" class="msg"></div>
   </div>
 
+  <div class="panel">
+    <div style="font-weight:700;margin-bottom:4px">🔄 新しい回を始める（過去ログを判定対象から外す）</div>
+    <div class="hint">現在の<b>記録・進捗・判定・追加登録</b>を <code>data/archive/</code> へ退避し、まっさらな状態にします
+      （削除ではなく移動なので後から復元可能）。<b>テストの後・本番を始める前</b>に1回押してください。
+      これで過去やテストのログが本番の判定に混ざりません。</div>
+    <div class="bar">
+      <button id="newRunBtn" class="danger">🔄 新しい回を始める</button>
+      <span class="hint">同時上限の設定は引き継がれます。</span>
+    </div>
+    <div id="newRunMsg" class="msg"></div>
+  </div>
+
   <div class="hint">※ 接続人数は直近約12秒のアクセスから推定しています。開始状態・同時上限はサーバ再起動後も保持されます。
-    「待機に戻す」は記録や進捗を消さず、全員を開始前のロビーに戻すだけです。</div>
+    「待機に戻す」は記録や進捗を消さず、全員を開始前のロビーに戻すだけです。
+    「新しい回を始める」は記録を退避して回を切り替えます（過去ログは <code>data/archive/</code> に残ります）。</div>
 </div>
 
 <script>
@@ -100,6 +120,10 @@ async function refresh(){
   const badge = el("stateBadge");
   if (d.started){ badge.className = "badge on"; badge.textContent = "開始済み"; el("startBtn").disabled = true; }
   else { badge.className = "badge pre"; badge.textContent = "開始前（待機ロビー）"; el("startBtn").disabled = false; }
+  // 既存ゲーム記録の警告（開始前に残っていると本番の判定に混ざる）
+  const pending = d.pending_games ?? 0;
+  el("pendingNum").textContent = pending;
+  el("pendingWarn").classList.toggle("hidden", !(pending > 0 && !d.started));
   keyRequired = !!d.admin_key_required;
   el("keyRow").classList.toggle("hidden", !keyRequired);
   const chips = el("chips"); chips.innerHTML = "";
@@ -137,6 +161,20 @@ async function applyLimit(){
 }
 el("limitApply").onclick = applyLimit;
 el("limitInput").addEventListener("keydown", e => { if (e.key === "Enter") applyLimit(); });
+
+// ── 新しい回（過去ログを退避）──
+el("newRunBtn").onclick = async () => {
+  if (!confirm("現在の記録・進捗・判定を data/archive/ へ退避し、新しい回を始めます。\n（削除ではなく移動です）よろしいですか？")) return;
+  const m = el("newRunMsg");
+  const { data } = await postJSON("/exp/api/admin/new-run", body());
+  if (data.ok){
+    m.className = "msg ok";
+    m.textContent = (data.games || data.files)
+      ? `退避しました（記録 ${data.games} 件・付随ファイル ${data.files} 件）。まっさらな状態で開始できます。`
+      : "退避するものはありませんでした。すでにまっさらな状態です。";
+    refresh();
+  } else { m.className = "msg err"; m.textContent = data.error || "操作に失敗しました"; }
+};
 
 refresh();
 setInterval(refresh, 2500);
