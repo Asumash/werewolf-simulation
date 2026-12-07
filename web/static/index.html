@@ -579,11 +579,15 @@
 </div>
 <div id="timer-bar-wrap"><div id="timer-bar"></div></div>
 
+<!-- モード表示（練習／本番）。/exp 自動フローのときだけ表示 -->
+<div id="mode-banner" class="hidden" style="padding:6px 14px;font-size:0.85rem;font-weight:700;text-align:center"></div>
+
 <div class="main">
   <!-- サイドパネル -->
   <div class="side">
     <div class="side-section">
-      <h3>あなたの役職</h3>
+      <h3>あなた</h3>
+      <div id="side-you" style="font-weight:700;margin-bottom:6px">―</div>
       <div id="side-role">―</div>
     </div>
     <div class="side-section">
@@ -906,19 +910,42 @@ function onRoleAssigned(msg) {
   if (msg.you) G.myName = msg.you;
   G.allPlayers = msg.all_players;
   assignPlayerColors(msg.all_players);
+  // 自分の席名を目立たせる（ランダム中立名のどれが自分か分かるように）
+  document.getElementById('side-you').innerHTML =
+    `👤 あなたは <span style="color:${playerColor(G.myName)};font-size:1.1rem">「${G.myName}」</span> です`;
   document.getElementById('side-role').innerHTML =
     `<div class="role-badge ${msg.role}">${msg.role}</div>`;
+  renderModeBanner();
   renderSidePlayers();
+}
+
+// 練習／本番の別をバナーで明示（/exp 自動フローのときだけ）
+function renderModeBanner() {
+  const b = document.getElementById('mode-banner');
+  if (!b) return;
+  if (G.expPractice) {
+    b.textContent = '🎮 練習モード — 相手はCPU。この試合は記録に残らず、実験の進行にも影響しません。';
+    b.style.background = '#7a5a1a'; b.style.color = '#ffe8b0';
+    b.classList.remove('hidden');
+  } else if (G.expAuto) {
+    b.textContent = '📝 本番（実験）— この試合は記録されます。ふだんどおりプレイしてください。';
+    b.style.background = '#1e4023'; b.style.color = '#b6f0c2';
+    b.classList.remove('hidden');
+  } else {
+    b.classList.add('hidden');
+  }
 }
 
 function renderSidePlayers() {
   const el = document.getElementById('side-players');
   el.innerHTML = G.allPlayers.map(p => {
     const isCpu = p.startsWith('CPU-');
-    let cls = 'player-chip' + (p === G.myName ? ' me' : '');
+    const isMe = (p === G.myName);
+    let cls = 'player-chip' + (isMe ? ' me' : '');
     return `<div class="${cls}">
       <div class="dot" style="background:${playerColor(p)}"></div>
-      <span style="color:${p === G.myName ? 'var(--text)' : playerColor(p)}">${p}</span>
+      <span style="color:${isMe ? 'var(--text)' : playerColor(p)};font-weight:${isMe ? '700' : '400'}">${p}</span>
+      ${isMe ? '<span class="cpu-label" style="background:var(--accent);color:#0f1115">あなた</span>' : ''}
       ${isCpu ? '<span class="cpu-label">CPU</span>' : ''}
     </div>`;
   }).join('');
