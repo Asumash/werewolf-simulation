@@ -6,6 +6,7 @@ import itertools
 import random
 import re
 import string
+import time
 from datetime import datetime
 from pathlib import Path
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
@@ -51,6 +52,11 @@ _EXP_PROGRESS_PATH = Path(__file__).parent / "data" / "experiment" / "progress.j
 _EXP_ROSTER_PATH = Path(__file__).parent / "data" / "experiment" / "roster_extra.json"
 _OBJECTIVES_SET = ["win", "hide", "both"]
 _PID_RE = re.compile(r"^S\d+$")
+# 開始ゲート：参加者が揃うまで待機ロビーに留め、実施者が「全員開始」を押したら一斉開始。
+_EXP_STATE_PATH = Path(__file__).parent / "data" / "experiment" / "exp_state.json"
+_EXP_ADMIN_KEY = os.environ.get("EXP_ADMIN_KEY", "").strip()  # 設定時は管理操作に鍵を要求
+_EXP_SEEN: dict[str, float] = {}       # pid → 最終アクセス時刻（接続人数の推定用・メモリ内）
+_EXP_SEEN_WINDOW = 12.0                 # この秒数内にポーリングしたIDを「接続中」と数える
 
 
 def _read_json(path: Path, default):
@@ -58,6 +64,39 @@ def _read_json(path: Path, default):
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return default
+
+
+def _exp_state() -> dict:
+    """開始ゲートの状態 {started: bool, started_at: float}。永続化し、再起動後も開始状態を保つ。"""
+    return _read_json(_EXP_STATE_PATH, {"started": False})
+
+
+def _exp_set_started(started: bool):
+    st = _exp_state()
+    st["started"] = bool(started)
+    if started and not st.get("started_at"):
+        st["started_at"] = time.time()
+    if not started:
+        st.pop("started_at", None)
+    _EXP_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _EXP_STATE_PATH.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _exp_touch(pid: str):
+    """参加者のアクセスを記録（接続人数の推定に使う）。"""
+    if pid:
+        _EXP_SEEN[pid] = time.time()
+
+
+def _exp_connected() -> list[str]:
+    """直近 _EXP_SEEN_WINDOW 秒以内にアクセスした参加者ID（＝接続中とみなす）を返す。"""
+    now = time.time()
+    return sorted(pid for pid, t in _EXP_SEEN.items() if now - t <= _EXP_SEEN_WINDOW)
+
+
+def _admin_key_ok(key: str) -> bool:
+    """管理操作の鍵チェック。EXP_ADMIN_KEY 未設定なら常に許可（LAN運用の既定）。"""
+    return (not _EXP_ADMIN_KEY) or (str(key or "") == _EXP_ADMIN_KEY)
 
 # フォールバック（API失敗）検出キー。混入したゲームは実験として無効扱いにする。
 _FALLBACK_STMT = "少し様子を見ます。"
@@ -469,6 +508,12 @@ async def exp_next_task(pid: str):
     if not _exp_register(pid):
         return JSONResponse({"task": "error",
                              "message": "IDが空です。配布された参加者IDを入力してください。"})
+    _exp_touch(pid)   # 接続人数の推定用ハートビート
+    # 開始ゲート：実施者が「全員開始」を押すまで待機ロビーに留める
+    if not _exp_state().get("started"):
+        return JSONResponse({"task": "lobby",
+                             "connected": len(_exp_connected()),
+                             "message": "実施者の開始をお待ちください。参加者が揃うまでお待ちいただきます。"})
     next_obj = _next_objective(pid)
     play_available = next_obj is not None
     cap_ok = _active_exp_count() < _EXP_MAX_CONCURRENT
@@ -502,6 +547,55 @@ async def exp_next_task(pid: str):
                              "message": "ほかの参加者のプレイを待っています。判定できる記録が増え次第ご案内します。"})
     # 6) すべて完了
     return JSONResponse({"task": "done", "played": played, "judged": judged})
+
+
+# ── 実施者用：開始ゲートの管理（/exp/admin） ──────────────────────────────
+@app.get("/exp/admin")
+async def exp_admin_page():
+    return HTMLResponse((static_dir / "exp_admin.html").read_text(encoding="utf-8"))
+
+
+@app.get("/exp/api/admin/status")
+async def exp_admin_status():
+    """待機ロビーの状況（開始済みか・接続人数・参加者ID・進行中ゲーム数）。"""
+    st = _exp_state()
+    conn = _exp_connected()
+    return JSONResponse({
+        "started": bool(st.get("started")),
+        "connected": len(conn),
+        "participants": conn,
+        "active_games": _active_exp_count(),
+        "admin_key_required": bool(_EXP_ADMIN_KEY),
+    })
+
+
+@app.post("/exp/api/admin/start")
+async def exp_admin_start(req: Request):
+    """実施者が「全員開始」を押す→待機ロビーの全員が一斉にプレイ/判定へ進む。"""
+    body = await _req_json_safe(req)
+    if not _admin_key_ok(body.get("key")):
+        return JSONResponse({"ok": False, "error": "管理キーが違います"}, status_code=403)
+    _exp_set_started(True)
+    return JSONResponse({"ok": True, "started": True})
+
+
+@app.post("/exp/api/admin/reset")
+async def exp_admin_reset(req: Request):
+    """開始前の待機状態に戻す（全員を待機ロビーへ）。記録や進捗は消さない。"""
+    body = await _req_json_safe(req)
+    if not _admin_key_ok(body.get("key")):
+        return JSONResponse({"ok": False, "error": "管理キーが違います"}, status_code=403)
+    _exp_set_started(False)
+    _EXP_SEEN.clear()
+    return JSONResponse({"ok": True, "started": False})
+
+
+async def _req_json_safe(req: Request) -> dict:
+    try:
+        b = await req.json()
+        return b if isinstance(b, dict) else {}
+    except Exception:
+        return {}
 
 
 @app.post("/exp/api/judge-submit")

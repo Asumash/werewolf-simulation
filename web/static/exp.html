@@ -92,13 +92,26 @@
     <div id="judgeMsg" class="msg"></div>
   </div>
 
-  <!-- 待機 -->
+  <!-- 待機ロビー（開始前）-->
+  <div id="lobbyPanel" class="panel hidden">
+    <div class="center">
+      <div class="big">🚪 開始をお待ちください</div>
+      <div class="sub">実施者が「開始」すると、全員で一斉にゲームが始まります。</div>
+      <div class="pill" id="lobbyCount" style="margin-top:12px;display:inline-block"></div>
+    </div>
+  </div>
+
+  <!-- 待機（進行中）-->
   <div id="waitPanel" class="panel hidden">
     <div class="center">
       <div class="big"><span class="spin"></span>少々お待ちください</div>
       <div class="sub" id="waitMsg"></div>
       <div class="sub" style="margin-top:6px">自動で確認しています。このまま画面を開いたままにしてください。</div>
     </div>
+  </div>
+
+  <!-- ルール確認＋CPU練習（待機ロビー／待機の両方で使い回す）-->
+  <div id="toolsBlock" class="hidden">
     <div class="note" style="margin-top:14px">待ち時間に、ルールの確認や<b>CPU相手の練習</b>ができます
       （練習は記録に残らず、実験の進行にも影響しません）。</div>
     <div class="bar" style="justify-content:center">
@@ -139,8 +152,14 @@
 <script>
 const S = { pid:"", name:"", game:null, picks:[], awaitingPlay:false, waitTimer:null, practicing:false };
 const el = id => document.getElementById(id);
-const panels = ["loginPanel","playPanel","judgePanel","waitPanel","donePanel","errPanel"];
-function show(which){ panels.forEach(p => el(p).classList.toggle("hidden", p !== which)); }
+const panels = ["loginPanel","playPanel","judgePanel","lobbyPanel","waitPanel","donePanel","errPanel"];
+function show(which){ panels.forEach(p => el(p).classList.toggle("hidden", p !== which)); el("toolsBlock").classList.add("hidden"); }
+// ルール確認＋CPU練習ブロックを、指定パネルの中へ移動して表示する（ロビー／待機で共用）
+function attachTools(panelId){
+  const t = el("toolsBlock");
+  el(panelId).appendChild(t);
+  t.classList.remove("hidden");
+}
 function esc(s){ return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 async function getJSON(u){ const r = await fetch(u); return r.json(); }
 async function postJSON(u,b){ const r = await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}); return {status:r.status, data:await r.json()}; }
@@ -168,6 +187,7 @@ async function loadNext(){
   catch(e){ S.waitTimer = setTimeout(loadNext, 5000); return; }
   setProg(d);
   switch (d.task) {
+    case "lobby": renderLobby(d); break;
     case "play":  renderPlay(); break;
     case "judge": renderJudge(d); break;
     case "wait":  renderWait(d); break;
@@ -201,7 +221,6 @@ window.addEventListener("message", ev => {
   const t = ev.data && ev.data.type;
   if (!S.awaitingPlay) return;
   if (t === "exp-play-done" || t === "exp-play-aborted") {
-    const wasPractice = S.practicing;
     S.awaitingPlay = false;
     S.practicing = false;
     el("playFrame").src = "about:blank";
@@ -209,20 +228,27 @@ window.addEventListener("message", ev => {
       // 開始できなかった → 少し待って再評価
       renderWait({ message: ev.data.message || "開始できませんでした。再試行します。" });
       S.waitTimer = setTimeout(loadNext, 4000);
-    } else if (wasPractice) {
-      // 練習が終わったら待機に戻って次の本番タスクを確認
-      renderWait({ message: "練習おつかれさまでした。次の案内を確認しています…" });
-      S.waitTimer = setTimeout(loadNext, 1200);
     } else {
+      // 本番プレイ・練習いずれも、次にやること（ロビー／判定／プレイ等）を再評価
       loadNext();
     }
   }
 });
 
-// ── 待機 ──
+// ── 待機ロビー（開始前）──
+function renderLobby(d){
+  show("lobbyPanel");
+  const n = (d && typeof d.connected === "number") ? d.connected : 0;
+  el("lobbyCount").textContent = `現在 ${n} 名が参加中 ・ 実施者の開始待ち`;
+  attachTools("lobbyPanel");
+  if (!S.waitTimer) S.waitTimer = setTimeout(loadNext, 3000);  // ロビーは短めに再確認
+}
+
+// ── 待機（進行中）──
 function renderWait(d){
   show("waitPanel");
   el("waitMsg").textContent = (d && d.message) || "お待ちください。";
+  attachTools("waitPanel");
   if (!S.waitTimer) S.waitTimer = setTimeout(loadNext, 5000);
 }
 

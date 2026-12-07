@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>人狼 実験（実施者コンソール）</title>
+<style>
+  :root{ --bg:#0f1115; --panel:#1a1d24; --panel2:#232733; --line:#333a48;
+    --fg:#e8eaf0; --muted:#9aa3b2; --accent:#6ea8fe; --accent2:#2b6cb0;
+    --ok:#48bb78; --warn:#f6ad55; --chip:#2d3340; }
+  *{box-sizing:border-box}
+  body{background:var(--bg);color:var(--fg);margin:0;
+    font-family:system-ui,"Segoe UI","Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif;line-height:1.6}
+  .wrap{max-width:760px;margin:0 auto;padding:18px}
+  h1{font-size:1.25rem;margin:.3em 0}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+  .stat{display:flex;gap:18px;flex-wrap:wrap;align-items:baseline}
+  .num{font-size:2.4rem;font-weight:800;color:var(--accent)}
+  .lbl{color:var(--muted);font-size:.9rem}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .chip{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:.8rem}
+  button{cursor:pointer;border:none;border-radius:8px;padding:12px 20px;font-size:1rem;background:var(--accent2);color:#fff}
+  button:hover{filter:brightness(1.1)} button:disabled{opacity:.4;cursor:not-allowed}
+  button.ghost{background:var(--chip);color:var(--fg);border:1px solid var(--line)}
+  button.danger{background:#7a2e2e}
+  input[type=text]{padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--fg);font-size:1rem}
+  .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+  .badge{display:inline-block;padding:3px 12px;border-radius:999px;font-size:.85rem;font-weight:700}
+  .badge.pre{background:#4a3a1a;color:var(--warn)}
+  .badge.on{background:#1e4023;color:var(--ok)}
+  .msg{margin-top:8px;font-size:.9rem;min-height:1.2em}
+  .msg.err{color:var(--warn)} .msg.ok{color:var(--ok)}
+  .hint{color:var(--muted);font-size:.85rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🛠 実施者コンソール（開始ゲート）</h1>
+  <div class="hint">このページは<b>実施者のみ</b>が開いてください。参加者には <code>/exp</code> のURLとIDだけを配布します。</div>
+
+  <div class="panel">
+    <div class="stat">
+      <div><div class="num" id="connNum">–</div><div class="lbl">接続中の参加者</div></div>
+      <div><div class="num" id="gameNum">–</div><div class="lbl">進行中ゲーム</div></div>
+      <div style="margin-left:auto"><span class="badge pre" id="stateBadge">—</span></div>
+    </div>
+    <div class="chips" id="chips"></div>
+  </div>
+
+  <div class="panel">
+    <div id="keyRow" class="bar hidden">
+      <label class="lbl" for="key">管理キー</label>
+      <input id="key" type="text" autocomplete="off" placeholder="EXP_ADMIN_KEY">
+    </div>
+    <div class="bar">
+      <button id="startBtn">▶ 全員開始</button>
+      <button id="resetBtn" class="danger">■ 待機に戻す</button>
+      <span class="hint">開始すると、待機ロビーの全員が一斉にプレイ／判定へ進みます。</span>
+    </div>
+    <div id="msg" class="msg"></div>
+  </div>
+
+  <div class="hint">※ 接続人数は直近約12秒のアクセスから推定しています。開始状態はサーバ再起動後も保持されます。
+    「待機に戻す」は記録や進捗を消さず、全員を開始前のロビーに戻すだけです。</div>
+</div>
+
+<script>
+const el = id => document.getElementById(id);
+async function getJSON(u){ const r = await fetch(u); return r.json(); }
+async function postJSON(u,b){ const r = await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}); return {status:r.status, data:await r.json()}; }
+
+let keyRequired = false;
+
+async function refresh(){
+  let d;
+  try { d = await getJSON("/exp/api/admin/status"); }
+  catch(e){ return; }
+  el("connNum").textContent = d.connected ?? 0;
+  el("gameNum").textContent = d.active_games ?? 0;
+  const badge = el("stateBadge");
+  if (d.started){ badge.className = "badge on"; badge.textContent = "開始済み"; el("startBtn").disabled = true; }
+  else { badge.className = "badge pre"; badge.textContent = "開始前（待機ロビー）"; el("startBtn").disabled = false; }
+  keyRequired = !!d.admin_key_required;
+  el("keyRow").classList.toggle("hidden", !keyRequired);
+  const chips = el("chips"); chips.innerHTML = "";
+  (d.participants || []).forEach(p => { const c = document.createElement("span"); c.className = "chip"; c.textContent = p; chips.appendChild(c); });
+}
+
+function body(){ return keyRequired ? { key: el("key").value.trim() } : {}; }
+function flash(ok, text){ const m = el("msg"); m.className = "msg " + (ok?"ok":"err"); m.textContent = text; }
+
+el("startBtn").onclick = async () => {
+  if (!confirm("全員のゲームを開始します。よろしいですか？")) return;
+  const { data } = await postJSON("/exp/api/admin/start", body());
+  if (data.ok){ flash(true, "開始しました。参加者の画面が順次プレイ／判定へ切り替わります。"); refresh(); }
+  else flash(false, data.error || "開始に失敗しました");
+};
+el("resetBtn").onclick = async () => {
+  if (!confirm("全員を開始前の待機ロビーに戻します（記録・進捗は消えません）。よろしいですか？")) return;
+  const { data } = await postJSON("/exp/api/admin/reset", body());
+  if (data.ok){ flash(true, "待機状態に戻しました。"); refresh(); }
+  else flash(false, data.error || "操作に失敗しました");
+};
+
+refresh();
+setInterval(refresh, 2500);
+</script>
+</body>
+</html>
