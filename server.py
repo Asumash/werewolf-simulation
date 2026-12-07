@@ -43,7 +43,7 @@ _NEUTRAL_POOL = [
 _EXP_MODEL = "anthropic/claude-opus-4.5"
 # 統合誘導フロー（/exp）の自動制御パラメータ
 _EXP_MAX_CONCURRENT = int(os.environ.get("EXP_MAX_CONCURRENT", "3") or "3")  # 同時進行ゲーム上限
-_EXP_JUDGE_TARGET = int(os.environ.get("EXP_JUDGE_TARGET", "3") or "3")      # 各試合の目標判定人数K
+# 判定ノルマ：各参加者は「自分以外の全試合」を判定する（K上限は撤廃）。
 _EXP_ASSIGN_PATH = Path(__file__).parent / "experiment" / "assignments.json"
 _EXP_PROGRESS_PATH = Path(__file__).parent / "data" / "experiment" / "progress.json"
 # 実行時に追加された参加者（オートレジスト）。コミット対象の assignments.json は汚さず、
@@ -107,13 +107,15 @@ def _autoregister_enabled() -> bool:
     return os.environ.get("EXP_AUTOREGISTER", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _ensure_participant(pid: str) -> bool:
-    """pid が参加者なら True。未登録でも、オートレジストが有効かつ ID 形式(S+数字)なら
-    決定的な割当（目標6順列の巡回・グループはラウンドロビン）で overlay に追加して True。"""
+def _exp_register(pid: str) -> bool:
+    """pid を決定的な割当（目標6順列の巡回・グループはラウンドロビン）で overlay に登録する。
+    形式・環境変数を問わず、空でない pid なら無条件に登録する（/exp は接続した人数でそのまま回す）。
+    既に登録済みなら何もせず True。空文字は False。"""
+    pid = (pid or "").strip()
+    if not pid:
+        return False
     if pid in _load_assignments():
         return True
-    if not (_autoregister_enabled() and _PID_RE.match(pid or "")):
-        return False
     idx = len(_load_assignments())                      # 既存人数＝新しいindex
     groups = _load_groups()
     num_groups = len(groups) or 2
@@ -127,8 +129,18 @@ def _ensure_participant(pid: str) -> bool:
         overlay["groups"][grp].append(pid)
     _EXP_ROSTER_PATH.parent.mkdir(parents=True, exist_ok=True)
     _EXP_ROSTER_PATH.write_text(json.dumps(overlay, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"[experiment] オートレジスト: {pid} → 目標{seq} / {grp}")
+    print(f"[experiment] 登録: {pid} → 目標{seq} / {grp}")
     return True
+
+
+def _ensure_participant(pid: str) -> bool:
+    """pid が参加者なら True。未登録でも、オートレジストが有効かつ ID 形式(S+数字)なら
+    決定的な割当で overlay に追加して True。（手動運用 `/` 用のガード付き版）"""
+    if pid in _load_assignments():
+        return True
+    if not (_autoregister_enabled() and _PID_RE.match(pid or "")):
+        return False
+    return _exp_register(pid)
 
 
 def _load_progress() -> dict:
@@ -196,6 +208,7 @@ class Room:
         self.pending: dict | None = None        # {state, result, players, human_seats}
         self.ai_guesses: dict[str, dict] = {}   # 中立席名(人間) → {相手席: "ai"/"human"}
         self._exp: dict | None = None           # 実験モード時 {pid, objective}
+        self.practice = False                    # 練習モード（CPU相手・記録/進捗なし）
 
     async def broadcast(self, msg: dict):
         data = json.dumps(msg, ensure_ascii=False)
@@ -250,11 +263,13 @@ async def index():
 
 
 @app.get("/room/create")
-async def create_room(host: str):
+async def create_room(host: str, practice: int = 0):
     code = gen_code()
     while code in rooms:
         code = gen_code()
-    rooms[code] = Room(code, host)
+    room = Room(code, host)
+    room.practice = bool(practice)   # 練習モード（CPU相手・記録/進捗なし）
+    rooms[code] = room
     return {"code": code}
 
 
@@ -419,8 +434,8 @@ def _active_exp_count() -> int:
 
 
 def _exp_judgeable_for(pid: str) -> list[dict]:
-    """pid が判定すべき試合（自分がプレイしていない・自分未判定・判定数<K）を、
-    判定数の少ない順（＝カバレッジ均等化）に返す。"""
+    """pid が判定すべき試合（自分がプレイしていない・自分未判定）を、
+    判定数の少ない順（＝カバレッジ均等化）に返す。各参加者は自分以外の全試合を判定する。"""
     games = _experiment_games()
     judgments = _load_human_judgments()
     jcount: dict[str, int] = {}
@@ -432,8 +447,7 @@ def _exp_judgeable_for(pid: str) -> list[dict]:
             my_judged.add(gid)
     cand = [g for g in games
             if g["participant_id"] != pid
-            and g["game_id"] not in my_judged
-            and jcount.get(g["game_id"], 0) < _EXP_JUDGE_TARGET]
+            and g["game_id"] not in my_judged]
     cand.sort(key=lambda g: (jcount.get(g["game_id"], 0), g["file"]))
     return cand
 
@@ -452,9 +466,9 @@ async def exp_page():
 async def exp_next_task(pid: str):
     """参加者が次にやること（play/judge/wait/done）を判断して返す。"""
     pid = (pid or "").strip()
-    if not _ensure_participant(pid):
+    if not _exp_register(pid):
         return JSONResponse({"task": "error",
-                             "message": "未登録のIDです。配布された参加者IDをご確認ください。"})
+                             "message": "IDが空です。配布された参加者IDを入力してください。"})
     next_obj = _next_objective(pid)
     play_available = next_obj is not None
     cap_ok = _active_exp_count() < _EXP_MAX_CONCURRENT
@@ -802,7 +816,7 @@ async def _run_game(room: Room):
     # 実験モード判定：ホスト名が参加者ID（割当表にあり、未実施の目標が残る）なら自動設定。
     # オートレジストが有効なら、未登録の S+数字 ID もこの時点で参加者化する。
     room._exp = None
-    exp_pid = room.host if _ensure_participant(room.host) else None
+    exp_pid = (room.host if (not room.practice and _ensure_participant(room.host)) else None)
     exp_obj = _next_objective(exp_pid) if exp_pid else None
     llm_objective = "hide"          # 通常対人戦の既定（従来動作）
     llm_model = room.llm_model
@@ -827,6 +841,9 @@ async def _run_game(room: Room):
         llm_model = _EXP_MODEL
         llm_objective = exp_obj
         room._exp = {"pid": exp_pid, "objective": exp_obj}
+    elif room.practice:
+        # 練習モード：LLMを一切使わず全AI席をルールベースCPにする（課金なし）
+        llm_n = 0
     else:
         # 通常モード：AI席を LLM と ルールベースCP に振り分ける
         llm_n = min(room.llm_count, ai_slots)
@@ -915,6 +932,20 @@ async def _run_game(room: Room):
         "original_roles": {pid: state.original_role_map[pid].value for pid in all_ids},
         "votes": state.votes,
     })
+
+    if room.practice:
+        # 練習モード：記録も進捗もAI当ても無し。全席の正体をすぐ開示して終了。
+        type_map = {p.player_id: player_type(p) for p in players}
+        await room.broadcast({
+            "type": "ai_reveal",
+            "types": type_map,
+            "practice": True,
+        })
+        room.seat_of = {}
+        room.conn_of_seat = {}
+        room.human_players = {}
+        await _broadcast_postgame_lobby(room)
+        return
 
     # 記録を保留し、人間プレイヤーに「AI当て」判定を要求する
     room.pending = {

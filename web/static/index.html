@@ -687,6 +687,7 @@ const G = {
   expAuto: false,   // 統合誘導フロー(/exp)からの自動プレイか
   expId: '',
   expStarted: false,
+  expPractice: false,  // 練習モード（CPU相手・記録や進捗なし）か
 };
 
 // ─── ロビー ───────────────────────────────────────────────────────────────
@@ -701,7 +702,8 @@ async function joinRoom() {
 
   let roomCode = code;
   if (!roomCode) {
-    const res = await fetch(`/room/create?host=${encodeURIComponent(name)}`);
+    const practiceQ = G.expPractice ? '&practice=1' : '';
+    const res = await fetch(`/room/create?host=${encodeURIComponent(name)}${practiceQ}`);
     const data = await res.json();
     roomCode = data.code;
   }
@@ -1627,6 +1629,7 @@ function expMaybeAbort(message) {
   const id = (q.get('id') || '').trim();
   if (!id) return;
   G.expAuto = true; G.expId = id; G.expStarted = false;
+  G.expPractice = (q.get('practice') === '1');   // CPU相手の練習（記録・進捗なし）
   const nm = document.getElementById('input-name');   if (nm) nm.value = id;
   const code = document.getElementById('input-code'); if (code) code.value = '';
   // 空コード→新規作成、host=ID で実験モードが起動する。少し待ってWSを張る。

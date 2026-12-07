@@ -99,6 +99,22 @@
       <div class="sub" id="waitMsg"></div>
       <div class="sub" style="margin-top:6px">自動で確認しています。このまま画面を開いたままにしてください。</div>
     </div>
+    <div class="note" style="margin-top:14px">待ち時間に、ルールの確認や<b>CPU相手の練習</b>ができます
+      （練習は記録に残らず、実験の進行にも影響しません）。</div>
+    <div class="bar" style="justify-content:center">
+      <button class="ghost" id="rulesBtn">📖 ルールを見る</button>
+      <button id="practiceBtn">🎮 CPUと練習する</button>
+    </div>
+    <div id="rulesBox" class="hidden" style="margin-top:10px;background:var(--panel2);border-radius:8px;padding:12px 14px;font-size:.9rem">
+      <div style="font-weight:700;margin-bottom:6px">ワンナイト人狼のルール</div>
+      <ul style="margin:0;padding-left:1.2em">
+        <li>5人でプレイ。配られる役職は <b>人狼×2・占い師・怪盗・村人×3</b> のうち5枚（2枚は伏せ札）。</li>
+        <li><b>夜</b>：占い師は誰か1人か伏せ札1枚の役職を見られる。怪盗は誰か1人と役職を交換し、交換後は自分がその役になる。</li>
+        <li><b>昼（議論）</b>：全員で会話し、誰が人狼かを探る。嘘をついてもよい。</li>
+        <li><b>投票</b>：最多票の人を処刑。処刑されたのが人狼なら<b>村人陣営の勝ち</b>、人狼でなければ<b>人狼陣営の勝ち</b>。</li>
+        <li>怪盗がいる場合、勝敗は<b>交換後</b>の役職で判定されます。</li>
+      </ul>
+    </div>
   </div>
 
   <!-- 完了 -->
@@ -121,7 +137,7 @@
 </div>
 
 <script>
-const S = { pid:"", name:"", game:null, picks:[], awaitingPlay:false, waitTimer:null };
+const S = { pid:"", name:"", game:null, picks:[], awaitingPlay:false, waitTimer:null, practicing:false };
 const el = id => document.getElementById(id);
 const panels = ["loginPanel","playPanel","judgePanel","waitPanel","donePanel","errPanel"];
 function show(which){ panels.forEach(p => el(p).classList.toggle("hidden", p !== which)); }
@@ -164,19 +180,39 @@ async function loadNext(){
 // ── プレイ（index.html を自動モードで iframe 表示）──
 function renderPlay(){
   show("playPanel");
+  S.practicing = false;
   S.awaitingPlay = true;
   el("playFrame").src = `/?expauto=1&id=${encodeURIComponent(S.pid)}`;
 }
+
+// ── 待機中の CPU 練習（記録・進捗なし）──
+el("rulesBtn").onclick = () => {
+  const box = el("rulesBox"); box.classList.toggle("hidden");
+  el("rulesBtn").textContent = box.classList.contains("hidden") ? "📖 ルールを見る" : "📖 ルールを閉じる";
+};
+el("practiceBtn").onclick = () => {
+  if (S.waitTimer){ clearTimeout(S.waitTimer); S.waitTimer = null; }  // 練習中は自動更新を止める
+  show("playPanel");
+  S.practicing = true;
+  S.awaitingPlay = true;
+  el("playFrame").src = `/?expauto=1&id=${encodeURIComponent(S.pid)}&practice=1`;
+};
 window.addEventListener("message", ev => {
   const t = ev.data && ev.data.type;
   if (!S.awaitingPlay) return;
   if (t === "exp-play-done" || t === "exp-play-aborted") {
+    const wasPractice = S.practicing;
     S.awaitingPlay = false;
+    S.practicing = false;
     el("playFrame").src = "about:blank";
     if (t === "exp-play-aborted") {
       // 開始できなかった → 少し待って再評価
-      renderWait({ message: ev.data.message || "ゲームを開始できませんでした。再試行します。" });
+      renderWait({ message: ev.data.message || "開始できませんでした。再試行します。" });
       S.waitTimer = setTimeout(loadNext, 4000);
+    } else if (wasPractice) {
+      // 練習が終わったら待機に戻って次の本番タスクを確認
+      renderWait({ message: "練習おつかれさまでした。次の案内を確認しています…" });
+      S.waitTimer = setTimeout(loadNext, 1200);
     } else {
       loadNext();
     }
