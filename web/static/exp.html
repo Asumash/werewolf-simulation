@@ -249,7 +249,10 @@ function renderWait(d){
   show("waitPanel");
   el("waitMsg").textContent = (d && d.message) || "お待ちください。";
   attachTools("waitPanel");
-  if (!S.waitTimer) S.waitTimer = setTimeout(loadNext, 5000);
+  // 枠の受け渡しを速くするため、混雑／順番待ち(yield)は短めに再確認する
+  const reason = d && d.reason;
+  const delay = (reason === "busy" || reason === "yield") ? 2500 : 5000;
+  if (!S.waitTimer) S.waitTimer = setTimeout(loadNext, delay);
 }
 
 // ── 完了 ──

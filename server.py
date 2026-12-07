@@ -552,6 +552,42 @@ def _exp_judgeable_for(pid: str) -> list[dict]:
     return cand
 
 
+def _exp_has_play_priority(pid: str, played: int) -> bool:
+    """枠が空いたとき pid にプレイ優先権があるか。
+    接続中で「いますぐプレイに回れる（＝判定に追いつき済み・現在プレイ中でない・
+    まだプレイ枠がある）」待機者のうち、自分よりプレイ回数の少ない人がいれば False を返す
+    （その人に順番を譲る）。＝プレイ回数の少ない“暇な人”を先にプレイへ送るための判定。
+    同率最少なら True（従来どおり先着で枠を取れる）。"""
+    others = [p for p in _exp_connected() if p != pid]
+    if not others:
+        return True
+    # 現在プレイ中（進行中の実験ゲームのホスト）は「プレイ待ち」ではないので競合から除く
+    playing = {getattr(r, "_exp", {}).get("pid")
+               for r in rooms.values()
+               if getattr(r, "_exp", None) and getattr(r, "runner", None) is not None}
+    prog = _load_progress()
+    games = _experiment_games()
+    judged_by: dict[str, set] = {}
+    for j in _load_human_judgments():
+        judged_by.setdefault(j.get("judge_id"), set()).add(j.get("game_id"))
+    for other in others:
+        if other in playing:
+            continue
+        if _next_objective(other) is None:        # もうプレイ枠がない人は競合しない
+            continue
+        o_played = len(prog.get(other, []))
+        if o_played >= played:                     # 自分より少ない人だけが対象
+            continue
+        # その人が「いまプレイに回れる」＝判定がプレイに追いついているか
+        o_judged = judged_by.get(other, set())
+        o_judge_available = any(
+            g["participant_id"] != other and g["game_id"] not in o_judged for g in games)
+        o_caught_up = (not o_judge_available) or (len(o_judged) >= o_played)
+        if o_caught_up:
+            return False   # 自分よりプレイ数が少なく、いまプレイ待ちの人がいる → 譲る
+    return True
+
+
 def _exp_more_games_coming() -> bool:
     """まだプレイ余地のある参加者がいる（＝判定対象が今後増える）か。"""
     return any(_next_objective(pid) is not None for pid in _load_assignments())
@@ -583,8 +619,11 @@ async def exp_next_task(pid: str):
     judge_list = _exp_judgeable_for(pid)
     judge_available = bool(judge_list)
 
-    # 1) プレイ優先（枠あり & 判定に追いついている or 判定対象なし）→ 交互制御
-    if play_available and cap_ok and (not judge_available or judged >= played):
+    caught_up = (not judge_available) or (judged >= played)
+    # 枠が空いたときは、プレイ回数の少ない人（＝暇な人）を優先してプレイへ送る。
+    priority_ok = _exp_has_play_priority(pid, played)
+    # 1) プレイ優先（枠あり & 判定に追いついている & プレイ優先権あり）→ 交互制御
+    if play_available and cap_ok and caught_up and priority_ok:
         return JSONResponse({"task": "play", "played": played, "judged": judged})
     # 2) 判定できる → 判定（判定数が最少の試合）
     if judge_available:
@@ -599,7 +638,11 @@ async def exp_next_task(pid: str):
     if play_available and not cap_ok:
         return JSONResponse({"task": "wait", "reason": "busy", "played": played,
                              "message": "ほかの対戦が進行中です。空き次第あなたのゲームを開始します。"})
-    # 4) プレイ可能（枠あり・判定なし）→ プレイ
+    # 4) 枠はあるが、プレイ回数の少ない人に順番を譲る → 短く待機（すぐ再確認）
+    if play_available and cap_ok and not priority_ok:
+        return JSONResponse({"task": "wait", "reason": "yield", "played": played,
+                             "message": "プレイ回数の少ない方を先にご案内しています。まもなくあなたの番です。"})
+    # 5) プレイ可能（枠あり・優先権あり・判定なし）→ プレイ
     if play_available and cap_ok:
         return JSONResponse({"task": "play", "played": played, "judged": judged})
     # 5) プレイ完了・今は判定対象なし → まだ試合が増えるなら待機
