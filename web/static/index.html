@@ -684,6 +684,9 @@ const G = {
   aiSlots: 0,
   typingSet: new Set(),
   typingTimers: {},
+  expAuto: false,   // 統合誘導フロー(/exp)からの自動プレイか
+  expId: '',
+  expStarted: false,
 };
 
 // ─── ロビー ───────────────────────────────────────────────────────────────
@@ -758,7 +761,7 @@ function handleMsg(msg) {
     case 'player_joined':  onLobbyUpdate(msg); break;
     case 'player_left':    onLobbyUpdate(msg); break;
     case 'lobby_config':   onLobbyConfig(msg); break;
-    case 'system':         sysMsg('⚙️ ' + msg.message, true); break;
+    case 'system':         sysMsg('⚙️ ' + msg.message, true); expMaybeAbort(msg.message); break;
     case 'game_starting':  onGameStarting();   break;
     case 'phase':          onPhase(msg);       break;
     case 'role_assigned':  onRoleAssigned(msg);break;
@@ -804,6 +807,11 @@ function onLobbyUpdate(msg) {
   renderAiInfo();
 
   const isHost = (G.myName === G.host);
+  // 統合誘導フロー：ホストとして入室したら自動でゲーム開始（1回だけ）
+  if (G.expAuto && isHost && !G.expStarted && msg.players.length >= 1) {
+    G.expStarted = true;
+    setTimeout(startGame, 400);
+  }
   document.getElementById('host-btn-wrap').classList.toggle('hidden', !isHost);
   document.getElementById('guest-msg').classList.toggle('hidden', isHost);
   // LLM人数設定はホストのみ・AI席がある時だけ表示
@@ -1458,7 +1466,15 @@ function onAiReveal(msg) {
   sec.innerHTML = `<h3 style="margin-bottom:6px">🎭 正体の開示${acc}</h3>${rowsHtml}`;
   sec.classList.remove('hidden');
   document.getElementById('ai-guess-section').classList.add('hidden');
-  document.getElementById('pg-next-btn').classList.remove('hidden');
+  const nextBtn = document.getElementById('pg-next-btn');
+  nextBtn.classList.remove('hidden');
+  if (G.expAuto) {
+    // 統合誘導フロー：次のゲームロビーではなく、親フレームに完了を通知
+    nextBtn.textContent = '次へ進む →';
+    nextBtn.onclick = () => {
+      try { parent.postMessage({ type: 'exp-play-done', id: G.expId }, '*'); } catch (e) {}
+    };
+  }
 }
 
 // ─── ゲーム終了後ロビー ──────────────────────────────────────────────────
@@ -1593,6 +1609,29 @@ function sysMsg(text, isPhase = false) {
 function escHtml(s) {
   return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
+
+// ─── 統合誘導フロー(/exp)からの自動プレイ ──────────────────────────────────
+function expMaybeAbort(message) {
+  // 実験モードが開始できなかった系のメッセージを拾って親に通知する
+  if (!G.expAuto || !G.expStarted) return;
+  const m = message || '';
+  if (m.indexOf('開始できません') >= 0 || m.indexOf('実施済み') >= 0
+      || m.indexOf('配布に失敗') >= 0) {
+    try { parent.postMessage({ type: 'exp-play-aborted', id: G.expId, message: m }, '*'); } catch (e) {}
+  }
+}
+
+(function expAutoBoot() {
+  const q = new URLSearchParams(location.search);
+  if (q.get('expauto') !== '1') return;
+  const id = (q.get('id') || '').trim();
+  if (!id) return;
+  G.expAuto = true; G.expId = id; G.expStarted = false;
+  const nm = document.getElementById('input-name');   if (nm) nm.value = id;
+  const code = document.getElementById('input-code'); if (code) code.value = '';
+  // 空コード→新規作成、host=ID で実験モードが起動する。少し待ってWSを張る。
+  setTimeout(() => { joinRoom(); }, 50);
+})();
 </script>
 </body>
 </html>

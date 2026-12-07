@@ -41,6 +41,9 @@ _NEUTRAL_POOL = [
 # 参加者ID（例 S03）で入室したホストには、割当表の未実施の目標を自動設定し、
 # 相手を opus-4.5 × style_nonudge に固定して記録する（目標は学生に開示しない）。
 _EXP_MODEL = "anthropic/claude-opus-4.5"
+# 統合誘導フロー（/exp）の自動制御パラメータ
+_EXP_MAX_CONCURRENT = int(os.environ.get("EXP_MAX_CONCURRENT", "3") or "3")  # 同時進行ゲーム上限
+_EXP_JUDGE_TARGET = int(os.environ.get("EXP_JUDGE_TARGET", "3") or "3")      # 各試合の目標判定人数K
 _EXP_ASSIGN_PATH = Path(__file__).parent / "experiment" / "assignments.json"
 _EXP_PROGRESS_PATH = Path(__file__).parent / "data" / "experiment" / "progress.json"
 # 実行時に追加された参加者（オートレジスト）。コミット対象の assignments.json は汚さず、
@@ -399,6 +402,125 @@ async def judge_submit(req: Request):
         "judge_id": judge_id, "game_id": game_id, "ranking": clean,
         "judged_at": datetime.now().strftime("%Y%m%d_%H%M%S"),
     }
+    with open(_HUMAN_JUDGE_PATH, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return JSONResponse({"ok": True})
+
+
+# ── 統合誘導フロー（/exp）：プレイと判定を自動で入れ替える ──────────────────
+# 参加者はIDでログインするだけ。サーバが「次にやること」を判断して返し、画面が
+# 自動で プレイ / 判定 / 待機 / 完了 を切り替える。グループは判定に使わず（自動
+# スロットルで同時プレイを抑制）、各試合が K 人に判定されたら打ち切る。
+
+def _active_exp_count() -> int:
+    """実験モードで実際に進行中（API 呼び出し中）のゲーム数。"""
+    return sum(1 for r in rooms.values()
+               if getattr(r, "_exp", None) and getattr(r, "runner", None) is not None)
+
+
+def _exp_judgeable_for(pid: str) -> list[dict]:
+    """pid が判定すべき試合（自分がプレイしていない・自分未判定・判定数<K）を、
+    判定数の少ない順（＝カバレッジ均等化）に返す。"""
+    games = _experiment_games()
+    judgments = _load_human_judgments()
+    jcount: dict[str, int] = {}
+    my_judged: set[str] = set()
+    for j in judgments:
+        gid = j.get("game_id")
+        jcount[gid] = jcount.get(gid, 0) + 1
+        if j.get("judge_id") == pid:
+            my_judged.add(gid)
+    cand = [g for g in games
+            if g["participant_id"] != pid
+            and g["game_id"] not in my_judged
+            and jcount.get(g["game_id"], 0) < _EXP_JUDGE_TARGET]
+    cand.sort(key=lambda g: (jcount.get(g["game_id"], 0), g["file"]))
+    return cand
+
+
+def _exp_more_games_coming() -> bool:
+    """まだプレイ余地のある参加者がいる（＝判定対象が今後増える）か。"""
+    return any(_next_objective(pid) is not None for pid in _load_assignments())
+
+
+@app.get("/exp")
+async def exp_page():
+    return HTMLResponse((static_dir / "exp.html").read_text(encoding="utf-8"))
+
+
+@app.get("/exp/api/next-task")
+async def exp_next_task(pid: str):
+    """参加者が次にやること（play/judge/wait/done）を判断して返す。"""
+    pid = (pid or "").strip()
+    if not _ensure_participant(pid):
+        return JSONResponse({"task": "error",
+                             "message": "未登録のIDです。配布された参加者IDをご確認ください。"})
+    next_obj = _next_objective(pid)
+    play_available = next_obj is not None
+    cap_ok = _active_exp_count() < _EXP_MAX_CONCURRENT
+    played = len(_load_progress().get(pid, []))
+    judged = sum(1 for j in _load_human_judgments() if j.get("judge_id") == pid)
+    judge_list = _exp_judgeable_for(pid)
+    judge_available = bool(judge_list)
+
+    # 1) プレイ優先（枠あり & 判定に追いついている or 判定対象なし）→ 交互制御
+    if play_available and cap_ok and (not judge_available or judged >= played):
+        return JSONResponse({"task": "play", "played": played, "judged": judged})
+    # 2) 判定できる → 判定（判定数が最少の試合）
+    if judge_available:
+        g = judge_list[0]
+        pub = public_transcript(g["records"])
+        return JSONResponse({"task": "judge", "game_id": g["game_id"],
+                             "players": pub["players"], "statements": pub["statements"],
+                             "votes": pub["votes"], "executed": pub["executed"],
+                             "composition": "5名のうち、ちょうど1名が人間・4名がAI（LLM）です。",
+                             "played": played, "judged": judged})
+    # 3) プレイしたいが枠が埋まっている → 待機（混雑）
+    if play_available and not cap_ok:
+        return JSONResponse({"task": "wait", "reason": "busy", "played": played,
+                             "message": "ほかの対戦が進行中です。空き次第あなたのゲームを開始します。"})
+    # 4) プレイ可能（枠あり・判定なし）→ プレイ
+    if play_available and cap_ok:
+        return JSONResponse({"task": "play", "played": played, "judged": judged})
+    # 5) プレイ完了・今は判定対象なし → まだ試合が増えるなら待機
+    if _exp_more_games_coming():
+        return JSONResponse({"task": "wait", "reason": "await_games", "played": played,
+                             "message": "ほかの参加者のプレイを待っています。判定できる記録が増え次第ご案内します。"})
+    # 6) すべて完了
+    return JSONResponse({"task": "done", "played": played, "judged": judged})
+
+
+@app.post("/exp/api/judge-submit")
+async def exp_judge_submit(req: Request):
+    """統合フローの判定保存（グループ不使用・自分の試合のみ除外・判定数Kは配信側で制御）。"""
+    try:
+        body = await req.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "不正なリクエストです"}, status_code=400)
+    pid = str(body.get("pid", "")).strip()
+    game_id = str(body.get("game_id", "")).strip()
+    ranking = body.get("ranking")
+    if not pid or not game_id or not isinstance(ranking, list):
+        return JSONResponse({"ok": False, "error": "pid / game_id / ranking が必要です"},
+                            status_code=400)
+    g = next((x for x in _experiment_games() if x["game_id"] == game_id), None)
+    if not g:
+        return JSONResponse({"ok": False, "error": "対象ゲームが見つかりません"}, status_code=404)
+    if g["participant_id"] == pid:
+        return JSONResponse({"ok": False, "error": "自分がプレイしたゲームは判定できません"},
+                            status_code=400)
+    players = public_transcript(g["records"])["players"]
+    clean = [str(x).strip() for x in ranking]
+    if sorted(clean) != sorted(players) or len(set(clean)) != len(players):
+        return JSONResponse({"ok": False, "error": "5名すべてを重複なく順位付けしてください"},
+                            status_code=400)
+    for j in _load_human_judgments():
+        if j.get("judge_id") == pid and j.get("game_id") == game_id:
+            return JSONResponse({"ok": False, "error": "このゲームは既に判定済みです"},
+                                status_code=409)
+    _HUMAN_JUDGE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    rec = {"judge_id": pid, "game_id": game_id, "ranking": clean,
+           "judged_at": datetime.now().strftime("%Y%m%d_%H%M%S")}
     with open(_HUMAN_JUDGE_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return JSONResponse({"ok": True})
