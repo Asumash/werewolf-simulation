@@ -94,6 +94,17 @@ def _exp_set_started(started: bool):
     _exp_save_state(st)
 
 
+def _exp_set_ended(ended: bool):
+    """実施者が手動で「実験を終了」状態にする／解除する。
+    終了中は next-task が全員に done を返し、完了画面へ切り替える。"""
+    st = _exp_state()
+    if ended:
+        st["ended"] = True
+    else:
+        st.pop("ended", None)
+    _exp_save_state(st)
+
+
 def _exp_get_limit() -> int:
     """同時進行ゲーム上限。管理画面で変更していればその値、無ければ環境変数の既定。"""
     v = _exp_state().get("max_concurrent")
@@ -616,8 +627,13 @@ def _exp_has_play_priority(pid: str, played: int) -> bool:
 
 
 def _exp_more_games_coming() -> bool:
-    """まだプレイ余地のある参加者がいる（＝判定対象が今後増える）か。"""
-    return any(_next_objective(pid) is not None for pid in _load_assignments())
+    """まだプレイ余地のある参加者がいる（＝判定対象が今後増える）か。
+    欠席・離脱したIDが全員を待機に縛らないよう、「いま会場にいる人」だけを数える：
+      接続中（直近ハートビート） ∪ 進行中ゲーム ∪ 開始予約中。
+    対戦中は /exp 親ページがポーリングを止める（接続判定から外れる）ため、
+    進行中・予約中も必ず「まだ来る人」に含める。"""
+    active = set(_exp_connected()) | _exp_inuse_pids()
+    return any(_next_objective(pid) is not None for pid in active)
 
 
 @app.get("/exp")
@@ -633,8 +649,14 @@ async def exp_next_task(pid: str):
         return JSONResponse({"task": "error",
                              "message": "IDが空です。配布された参加者IDを入力してください。"})
     _exp_touch(pid)   # 接続人数の推定用ハートビート
+    st = _exp_state()
+    # 実施者が手動で「実験を終了」した → 全員を完了画面へ
+    if st.get("ended"):
+        played = len(_load_progress().get(pid, []))
+        judged = sum(1 for j in _load_human_judgments() if j.get("judge_id") == pid)
+        return JSONResponse({"task": "done", "played": played, "judged": judged})
     # 開始ゲート：実施者が「全員開始」を押すまで待機ロビーに留める
-    if not _exp_state().get("started"):
+    if not st.get("started"):
         return JSONResponse({"task": "lobby",
                              "connected": len(_exp_connected()),
                              "message": "実施者の開始をお待ちください。参加者が揃うまでお待ちいただきます。"})
@@ -697,6 +719,7 @@ async def exp_admin_status():
     conn = _exp_connected()
     return JSONResponse({
         "started": bool(st.get("started")),
+        "ended": bool(st.get("ended")),
         "connected": len(conn),
         "participants": conn,
         "active_games": _active_exp_count(),
@@ -739,8 +762,21 @@ async def exp_admin_reset(req: Request):
     if not _admin_key_ok(body.get("key")):
         return JSONResponse({"ok": False, "error": "管理キーが違います"}, status_code=403)
     _exp_set_started(False)
+    _exp_set_ended(False)
     _EXP_SEEN.clear()
     return JSONResponse({"ok": True, "started": False})
+
+
+@app.post("/exp/api/admin/finish")
+async def exp_admin_finish(req: Request):
+    """実施者が「実験を終了」する／終了を解除する。終了中は全員に完了画面を出す。
+    body.ended が False のときは終了を解除（通常進行へ戻す）。"""
+    body = await _req_json_safe(req)
+    if not _admin_key_ok(body.get("key")):
+        return JSONResponse({"ok": False, "error": "管理キーが違います"}, status_code=403)
+    ended = body.get("ended", True)
+    _exp_set_ended(bool(ended))
+    return JSONResponse({"ok": True, "ended": bool(ended)})
 
 
 @app.post("/exp/api/admin/new-run")

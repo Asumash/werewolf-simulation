@@ -63,9 +63,12 @@
     <div class="bar">
       <button id="startBtn">▶ 全員開始</button>
       <button id="resetBtn" class="danger">■ 待機に戻す</button>
+      <button id="finishBtn" class="danger">🏁 実験を終了する</button>
       <span class="hint">開始すると、待機ロビーの全員が一斉にプレイ／判定へ進みます。</span>
     </div>
     <div id="msg" class="msg"></div>
+    <div class="hint" style="margin-top:6px">「実験を終了する」を押すと、<b>全員の画面が完了画面に切り替わります</b>
+      （記録・進捗は消えません）。待機中の人がいても確実に終了できます。終了後は同じボタンで解除できます。</div>
   </div>
 
   <div class="panel">
@@ -118,8 +121,11 @@ async function refresh(){
     if (document.activeElement !== el("limitInput")) el("limitInput").value = d.max_concurrent;
   }
   const badge = el("stateBadge");
-  if (d.started){ badge.className = "badge on"; badge.textContent = "開始済み"; el("startBtn").disabled = true; }
+  if (d.ended){ badge.className = "badge pre"; badge.textContent = "終了済み"; el("startBtn").disabled = true; }
+  else if (d.started){ badge.className = "badge on"; badge.textContent = "開始済み"; el("startBtn").disabled = true; }
   else { badge.className = "badge pre"; badge.textContent = "開始前（待機ロビー）"; el("startBtn").disabled = false; }
+  el("finishBtn").textContent = d.ended ? "↩ 終了を解除する" : "🏁 実験を終了する";
+  el("finishBtn").dataset.ended = d.ended ? "1" : "";
   // 既存ゲーム記録の警告（開始前に残っていると本番の判定に混ざる）
   const pending = d.pending_games ?? 0;
   el("pendingNum").textContent = pending;
@@ -144,6 +150,22 @@ el("resetBtn").onclick = async () => {
   const { data } = await postJSON("/exp/api/admin/reset", body());
   if (data.ok){ flash(true, "待機状態に戻しました。"); refresh(); }
   else flash(false, data.error || "操作に失敗しました");
+};
+el("finishBtn").onclick = async () => {
+  const resume = el("finishBtn").dataset.ended === "1";
+  if (resume){
+    if (!confirm("終了を解除し、通常の進行に戻します。よろしいですか？")) return;
+    const b = body(); b.ended = false;
+    const { data } = await postJSON("/exp/api/admin/finish", b);
+    if (data.ok){ flash(true, "終了を解除しました。参加者は続きへ戻ります。"); refresh(); }
+    else flash(false, data.error || "操作に失敗しました");
+  } else {
+    if (!confirm("実験を終了し、全員の画面を完了画面に切り替えます（記録・進捗は消えません）。よろしいですか？")) return;
+    const b = body(); b.ended = true;
+    const { data } = await postJSON("/exp/api/admin/finish", b);
+    if (data.ok){ flash(true, "実験を終了しました。全員の画面が完了画面に切り替わります。"); refresh(); }
+    else flash(false, data.error || "操作に失敗しました");
+  }
 };
 
 // ── 同時上限の変更 ──
