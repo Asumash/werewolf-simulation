@@ -57,12 +57,10 @@
 
   <!-- ログイン -->
   <div id="loginPanel" class="panel">
-    <div class="note">配布された<b>参加者ID</b>と<b>お名前</b>を入れて「開始」すると、あとは画面の案内に従うだけで、
+    <div class="note">配布された<b>参加者ID</b>を入れて「開始」すると、あとは画面の案内に従うだけで、
       ゲームのプレイと記録の判定が自動で進みます。</div>
     <label for="pid">参加者ID（例 S03）</label>
     <input id="pid" type="text" autocomplete="off" placeholder="S03">
-    <label for="nm" style="margin-top:10px">お名前（表示用・記録には残りません）</label>
-    <input id="nm" type="text" autocomplete="off" placeholder="例）山田">
     <div class="bar"><button id="startBtn">実験を開始する</button></div>
     <div id="loginMsg" class="msg"></div>
   </div>
@@ -174,8 +172,8 @@ function setProg(d){
 el("startBtn").onclick = () => {
   const pid = el("pid").value.trim();
   if (!pid) { el("loginMsg").className="msg err"; el("loginMsg").textContent="参加者IDを入力してください"; return; }
-  S.pid = pid; S.name = el("nm").value.trim();
-  el("greet").textContent = (S.name ? S.name + "さん" : S.pid) + "（ID: " + S.pid + "）";
+  S.pid = pid; S.name = "";
+  el("greet").textContent = "ID: " + S.pid;
   loadNext();
 };
 el("backBtn").onclick = () => show("loginPanel");
