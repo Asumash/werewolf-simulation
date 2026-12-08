@@ -58,6 +58,12 @@ _EXP_STATE_PATH = Path(__file__).parent / "data" / "experiment" / "exp_state.jso
 _EXP_ADMIN_KEY = os.environ.get("EXP_ADMIN_KEY", "").strip()  # 設定時は管理操作に鍵を要求
 _EXP_SEEN: dict[str, float] = {}       # pid → 最終アクセス時刻（接続人数の推定用・メモリ内）
 _EXP_SEEN_WINDOW = 12.0                 # この秒数内にポーリングしたIDを「接続中」と数える
+# プレイ枠の予約。next-task で「play」を返してから、実際にゲームが走り出して
+# _active_exp_count に乗るまでには数秒のタイムラグがある。その間に別の参加者が
+# ポーリングすると枠が空いて見えて同時上限を超えてしまう（特に全員一斉開始時）。
+# 「play」を返した時点で pid を予約し、予約＋進行中を合わせて上限判定する。
+_EXP_RESERVED: dict[str, float] = {}   # pid → play を案内した時刻
+_EXP_RESERVE_TTL = 60.0                 # 予約の有効秒数（この間に開始しなければ失効）
 
 
 def _read_json(path: Path, default):
@@ -533,6 +539,27 @@ def _active_exp_count() -> int:
                if getattr(r, "_exp", None) and getattr(r, "runner", None) is not None)
 
 
+def _exp_inuse_pids(exclude: str = "") -> set[str]:
+    """同時上限の判定に使う「枠を使っている参加者」の集合。
+    ＝進行中ゲームのホスト pid ∪ 失効していない予約 pid（pid 単位で重複排除）。
+    exclude（自分）は除く。ついでに失効した予約を掃除する。"""
+    now = time.time()
+    pids = {r._exp["pid"] for r in rooms.values()
+            if getattr(r, "_exp", None) and getattr(r, "runner", None) is not None}
+    for p, t in list(_EXP_RESERVED.items()):
+        if now - t > _EXP_RESERVE_TTL:
+            del _EXP_RESERVED[p]
+        else:
+            pids.add(p)
+    pids.discard(exclude)
+    return pids
+
+
+def _exp_reserve_play(pid: str):
+    """pid にプレイを案内した。実ゲーム開始まで枠を予約で埋める。"""
+    _EXP_RESERVED[pid] = time.time()
+
+
 def _exp_judgeable_for(pid: str) -> list[dict]:
     """pid が判定すべき試合（自分がプレイしていない・自分未判定）を、
     判定数の少ない順（＝カバレッジ均等化）に返す。各参加者は自分以外の全試合を判定する。"""
@@ -613,7 +640,9 @@ async def exp_next_task(pid: str):
                              "message": "実施者の開始をお待ちください。参加者が揃うまでお待ちいただきます。"})
     next_obj = _next_objective(pid)
     play_available = next_obj is not None
-    cap_ok = _active_exp_count() < _exp_get_limit()
+    # 進行中＋予約を合わせて上限判定（自分の予約は除く）。予約があるので、
+    # play を返してから実ゲームが走り出すまでの間も枠が二重取りされない。
+    cap_ok = len(_exp_inuse_pids(exclude=pid)) < _exp_get_limit()
     played = len(_load_progress().get(pid, []))
     judged = sum(1 for j in _load_human_judgments() if j.get("judge_id") == pid)
     judge_list = _exp_judgeable_for(pid)
@@ -624,6 +653,7 @@ async def exp_next_task(pid: str):
     priority_ok = _exp_has_play_priority(pid, played)
     # 1) プレイ優先（枠あり & 判定に追いついている & プレイ優先権あり）→ 交互制御
     if play_available and cap_ok and caught_up and priority_ok:
+        _exp_reserve_play(pid)
         return JSONResponse({"task": "play", "played": played, "judged": judged})
     # 2) 判定できる → 判定（判定数が最少の試合）
     if judge_available:
@@ -642,14 +672,15 @@ async def exp_next_task(pid: str):
     if play_available and cap_ok and not priority_ok:
         return JSONResponse({"task": "wait", "reason": "yield", "played": played,
                              "message": "プレイ回数の少ない方を先にご案内しています。まもなくあなたの番です。"})
-    # 5) プレイ可能（枠あり・優先権あり・判定なし）→ プレイ
+    # 6) プレイ可能（枠あり・優先権あり・判定なし）→ プレイ
     if play_available and cap_ok:
+        _exp_reserve_play(pid)
         return JSONResponse({"task": "play", "played": played, "judged": judged})
-    # 5) プレイ完了・今は判定対象なし → まだ試合が増えるなら待機
+    # 7) プレイ完了・今は判定対象なし → まだ試合が増えるなら待機
     if _exp_more_games_coming():
         return JSONResponse({"task": "wait", "reason": "await_games", "played": played,
                              "message": "ほかの参加者のプレイを待っています。判定できる記録が増え次第ご案内します。"})
-    # 6) すべて完了
+    # 8) すべて完了
     return JSONResponse({"task": "done", "played": played, "judged": judged})
 
 
@@ -1146,6 +1177,10 @@ async def _run_game(room: Room):
         send_private=room.send_private,
     )
     room.runner = runner
+    # ゲームが走り出した＝ここから _active_exp_count に乗るので、開始予約は解除する
+    # （進行中カウントへ引き継ぐ。pid 単位の重複排除があるので隙間は生じない）。
+    if room._exp:
+        _EXP_RESERVED.pop(room._exp["pid"], None)
     result = await runner.run()
     room.runner = None
     room.started = False
