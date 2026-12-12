@@ -120,7 +120,8 @@ def build_statement_prompt(player_id: str, state: GameState,
                            drop_co_nudge: bool = False,
                            past_logs: str = "", objective: str = "",
                            examples_no_length: bool = False,
-                           length_modes: tuple[str, ...] = ()) -> str:
+                           length_modes: tuple[str, ...] = (),
+                           length_target: int | None = None) -> str:
     others = [p for p in state.player_ids if p != player_id]
     # 実験16：実際の人間の発言例を全件入れ、長さの数値指示（15〜50字）を外して
     # 「長さ・口調は例に合わせる」に置き換える。examples があるときだけ有効。
@@ -210,7 +211,12 @@ JSONのみで返答（他の文字は不要）:
         chat_block = ("\n【場の状況】これは文字チャットでの会話です。全員がキーボードで1文字ずつ打って"
                       "会話しています。打つのに時間がかかるので、人間は言いたいことを短い言葉で"
                       "テンポよく返します（口頭の会話や、書いた文章ではありません）。\n")
-    if "numeric" in lm:
+    if "numeric" in lm and length_target:
+        # 実験18：目安の字数だけを変える（人間の実測の一文は入れない）
+        length_line = (f"- **1つのメッセージは{length_target}字前後（長くても{2 * length_target}字まで）**。"
+                       "長い説明・丁寧すぎる敬語・毎回理由を述べるのは禁止。\n")
+        stmt_field = f"発言（{length_target}字前後・最大{2 * length_target}字）"
+    elif "numeric" in lm:
         length_line = ("- **1つのメッセージは10字前後（長くても20字まで）**。実際のプレイヤーの発言は"
                        "半分以上が10字以下。長い説明・丁寧すぎる敬語・毎回理由を述べるのは禁止。\n")
         stmt_field = "発言（10字前後・最大20字）"

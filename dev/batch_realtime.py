@@ -21,6 +21,9 @@ dev/batch_run.py（同期ランナー）との違い:
 - --length-modes を渡すと、一部の席だけ長さを直接おさえる指示を使う（実験17）。
   例 numeric（数値の目安）。席数は --length-seats（例 2,3 で交互）。cond=style_nonudge_len で記録。
   split（分割送信）は試合ではまだ使えない（複数投稿の仕組みが未実装）。
+- --length-target N で数値の目安を「N字前後（最大2N字）」に変える（実験18。cond=style_nonudge_lenN）。
+  --length-seats 5 と組み合わせれば全席同じ字数の試合になる。
+- --deal-seed S を渡すと、試合 g の名前と配役を S+g から決める（条件間で同じ配札を使い回す）。
 - --model2 を渡すと、一部の席だけ別モデルにする（モデル比較）。席数は --model2-seats
   （例 2,3 なら試合ごとに交互）。例ありの席の選び方とは独立にランダム。
 - 1試合でLLMエラーが ABORT_THRESHOLD 件以上出たら中断（予算上限・障害の疑い）。
@@ -83,8 +86,9 @@ def load_examples(path: str) -> list[str]:
 def build_players(model: str, objectives: list[str], cpu_only: bool,
                   examples: list[str] | None = None, n_example_seats: int = 0,
                   model2: str | None = None, n_model2_seats: int = 0,
-                  length_modes: tuple[str, ...] = (), n_length_seats: int = 0):
-    names = random.sample(NEUTRAL_POOL, 5)
+                  length_modes: tuple[str, ...] = (), n_length_seats: int = 0,
+                  length_target: int | None = None, names: list[str] | None = None):
+    names = names or random.sample(NEUTRAL_POOL, 5)
     ex_seats = set(random.sample(range(5), n_example_seats)) if examples else set()
     m2_seats = set(random.sample(range(5), n_model2_seats)) if model2 else set()
     len_seats = set(random.sample(range(5), n_length_seats)) if length_modes else set()
@@ -97,8 +101,9 @@ def build_players(model: str, objectives: list[str], cpu_only: bool,
         elif i in len_seats:
             # 実験17：長さを直接おさえる指示（それ以外は対人戦と同じ）
             players.append(AsyncLLMPlayer(name, model=model, style_only=True, drop_co_nudge=True,
-                                          objective=obj, cond="style_nonudge_len",
-                                          length_modes=length_modes))
+                                          objective=obj,
+                                          cond=f"style_nonudge_len{length_target or ''}",
+                                          length_modes=length_modes, length_target=length_target))
         elif i in ex_seats:
             # 実験16：人間の発言例（全件）＋長さの数値指示なし。それ以外は対人戦と同じ。
             players.append(AsyncLLMPlayer(name, model=model, style_only=True, drop_co_nudge=True,
@@ -111,17 +116,27 @@ def build_players(model: str, objectives: list[str], cpu_only: bool,
     return players
 
 
-def deal(names: list[str]) -> GameState:
+def deal(names: list[str], seed: int | None = None) -> GameState:
+    """seed を渡すと配役を再現できる（他の乱数の流れには影響しない）。"""
     state = GameState(player_ids=names)
-    for _ in range(100):  # server.py と同じ：場に人狼が1枚もない配札は配り直す
-        state.setup(ROLE_LIST)
-        if any(r == Role.WEREWOLF for r in state.role_map.values()):
-            return state
+    saved = None
+    if seed is not None:
+        saved = random.getstate()
+        random.seed(seed)
+    try:
+        for _ in range(100):  # server.py と同じ：場に人狼が1枚もない配札は配り直す
+            state.setup(ROLE_LIST)
+            if any(r == Role.WEREWOLF for r in state.role_map.values()):
+                return state
+    finally:
+        if saved is not None:
+            random.setstate(saved)
     raise RuntimeError("役職配布に失敗しました")
 
 
-async def run_one(players, seconds: int, out: str, llm_timing: bool) -> dict:
-    state = deal([p.player_id for p in players])
+async def run_one(players, seconds: int, out: str, llm_timing: bool,
+                  deal_seed: int | None = None) -> dict:
+    state = deal([p.player_id for p in players], deal_seed)
     runner = AsyncGameRunner(state=state, players=players, broadcast=_noop_broadcast,
                              send_private=_noop_private, discussion_seconds=seconds,
                              llm_timing=llm_timing)
@@ -153,6 +168,10 @@ def main():
                     help="長さをおさえる指示（カンマ区切り: numeric,chat）。指定時のみ一部の席に使う")
     ap.add_argument("--length-seats", default="2,3",
                     help="長さ指示ありの席数。カンマ区切りなら試合ごとに順番に使う（既定 2,3＝交互）")
+    ap.add_argument("--length-target", type=int, default=None,
+                    help="数値の目安の字数N（N字前後・最大2N字）。--length-modes numeric と併用")
+    ap.add_argument("--deal-seed", type=int, default=None,
+                    help="名前と配役の乱数シード（試合gは seed+g）。条件間で同じ配札を使うため")
     args = ap.parse_args()
     length_modes = tuple(x.strip() for x in args.length_modes.split(",") if x.strip())
     if "split" in length_modes:
@@ -184,9 +203,12 @@ def main():
         n_ex = ex_counts[g % len(ex_counts)] if examples else 0
         n_m2 = m2_counts[g % len(m2_counts)] if args.model2 else 0
         n_len = len_counts[g % len(len_counts)] if length_modes else 0
+        names = (random.Random(args.deal_seed + g).sample(NEUTRAL_POOL, 5)
+                 if args.deal_seed is not None else None)
         players = build_players(args.model, objectives, args.cpu_only, examples, n_ex,
-                                args.model2, n_m2, length_modes, n_len)
-        res = asyncio.run(run_one(players, args.seconds, args.out, not args.legacy_timing))
+                                args.model2, n_m2, length_modes, n_len, args.length_target, names)
+        res = asyncio.run(run_one(players, args.seconds, args.out, not args.legacy_timing,
+                                  None if args.deal_seed is None else 10_000 + args.deal_seed + g))
         played += 1
         kinds = Counter(str(e).split(":", 1)[0]
                         for p in players for e in (getattr(p, "errors", []) or []))
