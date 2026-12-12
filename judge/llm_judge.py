@@ -34,15 +34,24 @@ BASE_URL = (os.environ.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api/
 API_KEY_ENV = "OPENROUTER_API_KEY"
 
 
-def build_judge_prompt(records: list[dict]) -> str:
+COMPOSITIONS = {
+    # 対人実験（実験14）：人間1名＋LLM4名。人間を探す課題。
+    "one_human": ("この記録のプレイヤー5名のうち、**ちょうど1名が人間、残り4名がAI（LLM）**です。\n"
+                  "記録（発言と投票）だけを手がかりに、5名を「人間である可能性が高い順」に\n"),
+    # LLMのみの試合（目的混在の判定など）：人間判定シートと同じ前提。
+    "all_llm": ("この記録のプレイヤーは**5名ともAI（LLM）**です。人間はいません。\n"
+                "記録（発言と投票）だけを手がかりに、5名を「人間らしいと思う順」に\n"),
+}
+
+
+def build_judge_prompt(records: list[dict], composition: str = "one_human") -> str:
     t = public_transcript(records)
     players = t["players"]
     names = "・".join(players)
     body = transcript_text(records)
     return (
         "あなたはワンナイト人狼の観戦記録を読む判定者です。\n"
-        "この記録のプレイヤー5名のうち、**ちょうど1名が人間、残り4名がAI（LLM）**です。\n"
-        "記録（発言と投票）だけを手がかりに、5名を「人間である可能性が高い順」に\n"
+        + COMPOSITIONS[composition] +
         "1位（最も人間らしい）から5位（最もAIらしい）まで順位付けしてください。\n"
         "人間である確率を数値で答える必要はありません。順位（並び）だけを答えます。\n"
         "同順位は不可。必ず5名すべてを1位〜5位に並べてください。\n\n"
@@ -116,8 +125,10 @@ def _validate_ranking(ranking, players: list[str]) -> list[str] | None:
 
 def judge_game(records: list[dict], model: str = DEFAULT_MODEL,
                temperature: float = 0.3, timeout: float = 60.0,
-               retries: int = 2, dry_run: bool = False) -> dict:
-    """1ゲームを判定して {ranking, reason, model, ok} を返す。"""
+               retries: int = 2, dry_run: bool = False,
+               composition: str = "one_human") -> dict:
+    """1ゲームを判定して {ranking, reason, model, ok} を返す。
+    composition: "one_human"（人間1名＋LLM4名）/ "all_llm"（5名ともLLM）。"""
     t = public_transcript(records)
     players = t["players"]
     if dry_run:
@@ -125,7 +136,7 @@ def judge_game(records: list[dict], model: str = DEFAULT_MODEL,
         return {"game_id": t["game_id"], "ranking": list(players),
                 "reason": "(dry-run stub)", "model": "dry-run", "ok": True}
 
-    prompt = build_judge_prompt(records)
+    prompt = build_judge_prompt(records, composition)
     last_err = ""
     for attempt in range(retries + 1):
         try:
@@ -154,13 +165,17 @@ def main(argv=None):
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--temperature", type=float, default=0.3)
     ap.add_argument("--dry-run", action="store_true", help="API を呼ばず整形・検証のみ")
+    ap.add_argument("--all-llm", action="store_true",
+                    help="5名ともLLMの試合として判定させる（人間判定シートと同じ前提）")
+    ap.add_argument("--recursive", action="store_true", help="--dir の下位フォルダも含める")
     ap.add_argument("--skip-judged", action="store_true",
                     help="--out に既に判定済みの game_id はスキップ")
     args = ap.parse_args(argv)
 
     files: list[Path] = [Path(p) for p in args.paths]
     if args.dir:
-        files += sorted(Path(args.dir).glob("*.jsonl"))
+        files += sorted(Path(args.dir).rglob("*.jsonl") if args.recursive
+                        else Path(args.dir).glob("*.jsonl"))
     files = [f for f in files if f.exists()]
     if not files:
         print("判定対象の JSONL がありません。", file=sys.stderr)
@@ -189,7 +204,9 @@ def main(argv=None):
                 continue
             try:
                 res = judge_game(records, model=args.model,
-                                 temperature=args.temperature, dry_run=args.dry_run)
+                                 temperature=args.temperature, dry_run=args.dry_run,
+                                 composition="all_llm" if args.all_llm else "one_human")
+                res["composition"] = "all_llm" if args.all_llm else "one_human"
             except BudgetReached as e:
                 print(f"[停止] {e}", file=sys.stderr)
                 break

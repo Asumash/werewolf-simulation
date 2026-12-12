@@ -39,6 +39,13 @@ ROLE_LIST = [
 ]
 VILLAGE = {Role.VILLAGER, Role.SEER, Role.ROBBER}
 
+# 中立名（--neutral-names）。対人実験（server._NEUTRAL_POOL）と同じプール。
+# 人間判定用のログで「LLM-1」等の席名から正体が分からないようにする。
+NEUTRAL_POOL = [
+    "あおい", "はると", "ゆい", "そら", "みなと", "ひなた", "りく", "さくら",
+    "かえで", "つむぎ", "あかり", "ゆうと", "いつき", "ののか", "はるき",
+]
+
 
 # プロンプト条件ラベル → LLMPlayer に渡すフラグ（席ごとに別条件で同卓させる実験用）
 _COND_FLAGS = {
@@ -58,7 +65,8 @@ def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = No
                   seat_conditions: list[str] | None = None,
                   seat_objectives: list[str] | None = None,
                   past_logs: str = "", past_logs_for: str = "",
-                  past_logs_seats: int = 0):
+                  past_logs_seats: int = 0,
+                  neutral_names: bool = False):
     """先頭 n_llm 席を LLM に。models のモデルを席ごとに循環割り当て
     （モデル比較用）。models が1つなら全LLM席が同一モデル。
     few_shot を渡すと LLM の口調模倣用の人間発言例として注入する。
@@ -82,6 +90,7 @@ def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = No
     if seat_objectives:
         obj_assign = list(seat_objectives)
         random.shuffle(obj_assign)
+    names = random.sample(NEUTRAL_POOL, 5) if neutral_names else None
     players = []
     li = ci = 0
     for i in range(5):
@@ -104,11 +113,11 @@ def build_players(n_llm: int, models: list[str], few_shot: list[str] | None = No
                              style_only=style_only, strategy_only=strategy_only,
                              drop_co_nudge=drop_co_nudge)
             objective = obj_assign[idx % len(obj_assign)] if obj_assign else ""
-            players.append(LLMPlayer(f"LLM-{li}", model=model, few_shot=few_shot,
+            players.append(LLMPlayer(names[i] if names else f"LLM-{li}", model=model, few_shot=few_shot,
                                      cond=cond, past_logs=pl, objective=objective, **flags))
         else:
             ci += 1
-            players.append(RuleBasedCP(f"CPU-{ci}"))
+            players.append(RuleBasedCP(names[i] if names else f"CPU-{ci}"))
     return players
 
 
@@ -170,6 +179,8 @@ def main():
                          "毎試合ランダムに席へ割当。例: win,hide,both。"
                          "ベースのプロンプト条件（--rules-only 等）と併用でき、目的文だけを上乗せする。"
                          "使える目的: win,hide,both")
+    ap.add_argument("--neutral-names", action="store_true",
+                    help="席名を中立名（対人実験と同じプール）にする。人間判定用ログの作成向け")
     ap.add_argument("--llm-timing", action="store_true",
                     help="発話タイミングをLLM自身に決めさせる（各ラウンド入札→最も話したい人が発言）。"
                          "LLM席ごとに発言の他に入札APIコールが発生する（コスト増）")
@@ -246,7 +257,8 @@ def main():
                                 seat_conditions=seat_conditions,
                                 seat_objectives=seat_objectives,
                                 past_logs=past_logs, past_logs_for=args.past_logs_for,
-                                past_logs_seats=args.past_logs_seats)
+                                past_logs_seats=args.past_logs_seats,
+                                neutral_names=args.neutral_names)
         ids = [p.player_id for p in players]
         state = GameState(player_ids=ids)
         state.setup(ROLE_LIST)
@@ -269,6 +281,12 @@ def main():
             llm_errors += e
             game_errors += e
         games_played += 1
+        if game_errors:
+            # どの種類の呼び出しが失敗したか（種類だけ。本文は出さない）。
+            # 発言・投票・夜行動の失敗はログの中身に影響するので、判定用ログでは差し替えの目安にする。
+            kinds = Counter(str(e).split(":", 1)[0]
+                            for p in players for e in (getattr(p, "errors", []) or []))
+            print(f"  game {g + 1}: LLMエラー {dict(kinds)}  ids={ids}")
         # ガード：このゲームでLLMエラーが多発＝APIが落ちている → 以降を回さず中断
         if n_llm > 0 and game_errors >= ABORT_THRESHOLD:
             print(f"\n⚠ 中断：ゲーム {g + 1} でLLMエラー {game_errors} 件（APIの予算上限/障害の疑い）。"
