@@ -67,10 +67,16 @@ class LLMPlayer(PlayerInterface):
         cond: str = "",
         past_logs: str = "",
         objective: str = "",
+        examples_no_length: bool = False,
+        length_modes: tuple[str, ...] = (),
     ):
         super().__init__(player_id)
         # 人間の発言例（few-shot）。口調の模倣に使う。
         self.few_shot = few_shot or None
+        # True なら発言例を全件入れ、長さの数値指示を外す（実験16）
+        self.examples_no_length = examples_no_length
+        # 長さを直接おさえる指示（実験17）: numeric / chat / split の組み合わせ
+        self.length_modes = tuple(length_modes)
         # ルールのみ条件：発言プロンプトから直接的な戦略指示を外す
         self.rules_only = rules_only
         # 非対称条件：人狼のときだけ立ち回り指示を残す（他は指示なし）
@@ -222,7 +228,9 @@ class LLMPlayer(PlayerInterface):
                                        strategy_only=self.strategy_only,
                                        drop_co_nudge=self.drop_co_nudge,
                                        past_logs=self.past_logs,
-                                       objective=self.objective))
+                                       objective=self.objective,
+                                       examples_no_length=self.examples_no_length,
+                                       length_modes=self.length_modes))
         except Exception as e:
             self.errors.append(f"statement: {e}")
             return "少し様子を見ます。", "API失敗のためフォールバック"
@@ -387,7 +395,9 @@ class AsyncLLMPlayer(LLMPlayer):
                                        strategy_only=self.strategy_only,
                                        drop_co_nudge=self.drop_co_nudge,
                                        past_logs=self.past_logs,
-                                       objective=self.objective)
+                                       objective=self.objective,
+                                       examples_no_length=self.examples_no_length,
+                                       length_modes=self.length_modes)
             )
         except Exception as e:
             self.errors.append(f"statement: {e}")

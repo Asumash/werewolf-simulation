@@ -118,8 +118,13 @@ def build_statement_prompt(player_id: str, state: GameState,
                            style_only: bool = False,
                            strategy_only: bool = False,
                            drop_co_nudge: bool = False,
-                           past_logs: str = "", objective: str = "") -> str:
+                           past_logs: str = "", objective: str = "",
+                           examples_no_length: bool = False,
+                           length_modes: tuple[str, ...] = ()) -> str:
     others = [p for p in state.player_ids if p != player_id]
+    # 実験16：実際の人間の発言例を全件入れ、長さの数値指示（15〜50字）を外して
+    # 「長さ・口調は例に合わせる」に置き換える。examples があるときだけ有効。
+    ex_mode = bool(examples) and examples_no_length
     hint_line = f"\n【状況】{hint}\n" if hint else ""
     # 過去ログ（インコンテキスト経験）。与えられたときだけ挿入する。
     past_block = f"\n{past_logs}\n" if past_logs else ""
@@ -178,9 +183,43 @@ JSONのみで返答（他の文字は不要）:
                      "- **情報役職（占い師・怪盗）は、結果を隠さず早い段階で必ずCOすること（最重要）。**\n")
     # few-shot: 人間プレイヤーの発言例（口調の模倣用）
     ex_block = ""
-    if examples:
+    if ex_mode:
+        ex = "\n".join(f"  ・{e}" for e in examples)
+        ex_block = ("\n【人間プレイヤーの発言例（実際の対戦から。長さ・口調の参考。"
+                    f"内容はそのままコピーしない）】\n{ex}\n")
+    elif examples:
         ex = "\n".join(f"  ・{e}" for e in examples[:6])
         ex_block = f"\n【人間プレイヤーの発言例（口調の参考。内容はコピーしない）】\n{ex}\n"
+    if ex_mode:
+        say_line = "いま議論で発言します。1つだけ発言し、その「行動タグ」も付けてください。"
+        length_line = ("- **長さと口調は、下の【人間プレイヤーの発言例】に合わせること。**"
+                       "長い説明・丁寧すぎる敬語・毎回理由を述べるのは禁止。\n")
+        stmt_field = "発言"
+    else:
+        say_line = "いま議論で発言します。1つだけ短く発言し、その「行動タグ」も付けてください。"
+        length_line = ("- **短く**（1〜2文、目安15〜50字）。"
+                       "長い説明・丁寧すぎる敬語・毎回理由を述べるのは禁止。\n")
+        stmt_field = "発言（短く・15〜50字目安）"
+    # 実験17：長さを直接おさえる指示（length_modes。複数を組み合わせられる）
+    #   numeric … 数値の目安を人間の実測（中央値9字）に合わせる
+    #   chat    … 文字チャットでの会話であることを明示する
+    #   split   … 長くなるときは短いメッセージに分けて連続で送らせる（statements の配列で返す）
+    lm = set(length_modes)
+    chat_block = ""
+    if "chat" in lm:
+        chat_block = ("\n【場の状況】これは文字チャットでの会話です。全員がキーボードで1文字ずつ打って"
+                      "会話しています。打つのに時間がかかるので、人間は言いたいことを短い言葉で"
+                      "テンポよく返します（口頭の会話や、書いた文章ではありません）。\n")
+    if "numeric" in lm:
+        length_line = ("- **1つのメッセージは10字前後（長くても20字まで）**。実際のプレイヤーの発言は"
+                       "半分以上が10字以下。長い説明・丁寧すぎる敬語・毎回理由を述べるのは禁止。\n")
+        stmt_field = "発言（10字前後・最大20字）"
+    split_line = ""
+    if "split" in lm:
+        split_line = ("- 言いたいことが長くなるときは、1つのメッセージにまとめず、短いメッセージに"
+                      "分けて続けて送ること（チャットで何回かに分けて打つイメージ。最大3つ）。\n")
+    stmt_json = (f'  "statements": ["{stmt_field}", "（分けるときだけ）2つ目", "（分けるときだけ）3つ目"],'
+                 if "split" in lm else f'  "statement": "{stmt_field}",')
     # 情報役職には結果CO指示、人狼には立ち回り指示（両立しない）。
     # style_only のときは戦略指示を外し、話し方コーチングだけ残す
     #（「人間らしさの指示」と「戦略の指示」を切り分けてテストするための条件）。
@@ -196,12 +235,11 @@ JSONのみで返答（他の文字は不要）:
 {obj_block}{past_block}
 【これまでの議論】
 {_log_text(state, player_id)}
-{hint_line}{co_block}
-いま議論で発言します。1つだけ短く発言し、その「行動タグ」も付けてください。
+{hint_line}{co_block}{chat_block}
+{say_line}
 
 【話し方（重要）】オンラインで人狼を遊ぶ普通のプレイヤーになりきってください。
-- **短く**（1〜2文、目安15〜50字）。長い説明・丁寧すぎる敬語・毎回理由を述べるのは禁止。
-- 崩した口語でOK（「〜だと思う」「〜じゃない?」「うーん」等）。言い切ってもよい。
+{length_line}{split_line}- 崩した口語でOK（「〜だと思う」「〜じゃない?」「うーん」等）。言い切ってもよい。
 - AIっぽく完璧に整理しない。時々ラフでよいし、質問攻め・長い矛盾指摘は避ける。
 {co_nudge_line}{style_line}{ex_block}
 行動タグ intent は次から1つ:
@@ -216,7 +254,7 @@ JSONのみで返答（他の文字は不要）:
 
 JSONのみで返答（他の文字は不要）:
 {{
-  "statement": "発言（短く・15〜50字目安）",
+{stmt_json}
   "intent": "上記のいずれか",
   "target": "対象のplayer_id（不要なら空文字）",
   "result": "seer_result/robber_result のときのみ（他は空文字）",
