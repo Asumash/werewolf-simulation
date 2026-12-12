@@ -22,12 +22,19 @@ class AsyncGameRunner:
         send_private: Callable[[str, dict], Awaitable[None]],
         discussion_seconds: int = 180,
         record: bool = True,
+        llm_timing: bool = False,
     ):
         self.state = state
         self.players = {p.player_id: p for p in players}
         self.broadcast = broadcast
         self.send_private = send_private
         self.discussion_seconds = discussion_seconds
+        # 発話タイミングの決め方。
+        #   False … 従来（実験14）：コード内のヒューリスティック(speak_urge)で各LLMが自律発話。
+        #   True  … LLM入札：議論中ずっと、LLM全員に「話したい度(0〜10)」を同時に聞き、
+        #            その値を重みにしたくじ引きで次の話し手を1人決める（話し始めも含めて LLM が決定）。
+        #            発言プロンプトは話し方の指示＋目的のみ（状況のひと言は入れない）。
+        self.llm_timing = llm_timing
         self.discussion_active = False
         # 対戦ログの記録（研究データ用）。web/LLM 対戦もここで保存される。
         self.recorder = None
@@ -51,7 +58,10 @@ class AsyncGameRunner:
             "duration": self.discussion_seconds,
         })
         self.discussion_active = True
-        await self._discussion_phase()
+        if self.llm_timing:
+            await self._discussion_phase_auction()
+        else:
+            await self._discussion_phase()
         self.discussion_active = False
 
         await self.broadcast({"type": "phase", "phase": "vote"})
@@ -61,7 +71,10 @@ class AsyncGameRunner:
         # 対戦ログを保存（失敗してもゲーム進行は妨げない）
         if self.recorder is not None:
             try:
-                self.recorder.save(self.state, result, self.players)
+                self.recorder.save(self.state, result, self.players, extra_meta={
+                    "discussion_timing": "llm_bid" if self.llm_timing else "heuristic",
+                    "discussion_seconds": self.discussion_seconds,
+                })
             except Exception as e:
                 print(f"[Runner] ログ保存に失敗: {e}")
         return result
@@ -163,6 +176,98 @@ class AsyncGameRunner:
         if cpu_tasks:
             await asyncio.wait(cpu_tasks, timeout=3.0)
         print("[Runner] 投票フェーズへ移行")
+
+    # ── 議論フェーズ（LLM入札方式） ─────────────────────────────────────
+    AUCTION_MIN_URGE = 0.5       # LLM全員がこれ未満なら、誰も話さず待つ
+    AUCTION_SILENCE_RECHECK = 5.0  # 沈黙中に聞き直す間隔（秒）
+
+    async def _discussion_phase_auction(self):
+        """LLM入札方式の議論。180秒の時間制はそのまま、話し手の選び方だけを変える。
+
+        - LLM全員に同時に「話したい度(0〜10)」を聞き、その値を重みにしたくじ引きで1人を選ぶ。
+          選ばれたLLMが発言を作って投稿したら、すぐ次のラウンドを始める（話し始めも入札で決まる）。
+        - 全員が低い値なら誰も話さず、新しい発言が出るか5秒たったら聞き直す（沈黙の長さも伝える）。
+        - 人間はいつでも自由に発言できる（くじ引きの対象外）。入札中に人間が話したら聞き直す。
+        - CPU席は従来どおりの自律発話ループ。
+        """
+        self.state.phase = Phase.DISCUSSION
+        start = self._now()
+        self._last_msg_time = start
+        deadline = start + self.discussion_seconds
+
+        llms = [(pid, p) for pid, p in self.players.items() if hasattr(p, "bid_async")]
+        cpus = [(pid, p) for pid, p in self.players.items()
+                if not hasattr(p, "night_queue") and not hasattr(p, "bid_async")]
+        for pid, p in cpus:
+            speed = getattr(p, "speed", 1.0)
+            self._cpu_sched[pid] = start + max(3.0, random.uniform(4, 16) * speed * PACE)
+            self._last_spoke[pid] = start - 999
+        tasks = [asyncio.create_task(self._cpu_speak_loop(pid, p), name=f"cpu-{pid}")
+                 for pid, p in cpus]
+        if llms:
+            tasks.append(asyncio.create_task(self._auction_loop(llms, deadline), name="auction"))
+        print(f"[Runner] 議論フェーズ開始（LLM入札）{self.discussion_seconds}秒 / LLM={len(llms)} CPU={len(cpus)}")
+
+        await asyncio.sleep(self.discussion_seconds)
+
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=3.0)
+        print("[Runner] 投票フェーズへ移行")
+
+    async def _wait_new_message(self, log_len: int, timeout: float):
+        """発言数が log_len から増えるか、timeout 秒たつまで待つ。"""
+        end = self._now() + timeout
+        while self._now() < end and len(self.state.discussion_log) == log_len:
+            await asyncio.sleep(0.3)
+
+    async def _auction_loop(self, llms: list, deadline: float):
+        from engine.game_runner import _weighted_choice
+        try:
+            while True:
+                now = self._now()
+                remaining = deadline - now
+                if remaining <= 1.0:
+                    return
+                log_len = len(self.state.discussion_log)
+                since_any = now - self._last_msg_time
+                results = await asyncio.gather(*(
+                    p.bid_async(self.state,
+                                now - self._last_spoke.get(pid, now - 999),
+                                since_any, remaining)
+                    for pid, p in llms))
+                bids = {pid: float(u) for (pid, _), (u, _r) in zip(llms, results)}
+                if len(self.state.discussion_log) != log_len:
+                    continue  # 入札中に誰か（人間）が話した → 最新のログで聞き直す
+                if max(bids.values(), default=0.0) < self.AUCTION_MIN_URGE:
+                    await self._wait_new_message(log_len, self.AUCTION_SILENCE_RECHECK)
+                    continue
+                speaker = _weighted_choice(bids)
+                player = self.players[speaker]
+                await self.broadcast({"type": "typing", "player": speaker, "source": "llm"})
+                statement, reasoning = await player.make_reactive_statement_async(self.state, "")
+                if self._now() >= deadline:
+                    return  # 時間切れ後に書き上がった発言は出さない
+                if not statement or reasoning == "API失敗のためフォールバック":
+                    continue  # 失敗時の定型文は投稿しない（エラーは player.errors に残る）
+                if statement == self._my_last_text(speaker):
+                    continue
+                tags = getattr(player, "last_tags", None)
+                kw = {}
+                if tags:
+                    kw = dict(zip(("intent", "target", "result", "basis"), tags))
+                    player.last_tags = None
+                await self._emit_statement(speaker, statement, reasoning, is_cpu=True,
+                                           source="llm", bids={k: round(v, 2) for k, v in bids.items()},
+                                           **kw)
+                if hasattr(player, "remember_statement"):
+                    player.remember_statement(statement)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            print(f"[auction] 予期しないエラー: {e}")
+            traceback.print_exc()
 
     async def _cpu_speak_loop(self, pid: str, player: PlayerInterface):
         """イベント駆動でCPUが発言するループ。
@@ -281,6 +386,7 @@ class AsyncGameRunner:
         intent: str | None = None, target: str = "", result: str = "",
         basis: list[str] | None = None, source: str = "cpu",
         reply_to: dict | None = None,
+        bids: dict | None = None,
     ):
         """発言を GameState に追加し、タイミング情報を更新してブロードキャストする。
 
@@ -301,7 +407,7 @@ class AsyncGameRunner:
         self.state.add_statement(
             Turn(player_id=pid, statement=statement, reasoning=reasoning,
                  is_lie=is_lie, intent=intent, target=target, result=result,
-                 basis=basis)
+                 basis=basis, bids=bids or {})
         )
         now = self._now()
         self._last_msg_time = now

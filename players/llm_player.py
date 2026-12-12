@@ -327,23 +327,31 @@ class AsyncLLMPlayer(LLMPlayer):
 
     # ── 発話タイミング入札（非同期・LLM が決める）──
     async def bid_async(self, state: GameState, since_my_last: float = 0.0,
-                        since_any: float = 0.0) -> tuple[float, str]:
+                        since_any: float = 0.0,
+                        remaining: float | None = None) -> tuple[float, str]:
         """speak_urge の LLM 版。対人リアルタイムでは「新しい発言が出た時」だけ
-        呼び、同じログに対する入札はキャッシュで使い回してコストを抑える。"""
+        呼び、同じログに対する入札はキャッシュで使い回してコストを抑える。
+        remaining（議論の残り秒数）を渡すと時間制の入札になり、目的文・残り時間・
+        沈黙の長さをプロンプトに入れる。沈黙が続くと5秒刻みで聞き直す。"""
         log_len = len(state.discussion_log)
+        key = log_len if remaining is None else (log_len, int(since_any // 5))
         cached = getattr(self, "_bid_cache", None)
-        if cached is not None and cached[0] == log_len:
+        if cached is not None and cached[0] == key:
             return cached[1], cached[2]
         try:
-            data = await self._call_json_async(
-                build_bid_prompt(self.player_id, state, since_my_last, since_any))
+            if remaining is None:
+                prompt = build_bid_prompt(self.player_id, state, since_my_last, since_any)
+            else:
+                prompt = build_bid_prompt(self.player_id, state, since_my_last, since_any,
+                                          objective=self.objective, remaining=remaining)
+            data = await self._call_json_async(prompt)
             urge = float(data.get("urge", 1.0))
             reason = str(data.get("reason", "")).strip()
         except Exception as e:
             self.errors.append(f"bid: {e}")
             urge, reason = 1.0, "fallback"
         urge = max(0.0, min(10.0, urge))
-        self._bid_cache = (log_len, urge, reason)
+        self._bid_cache = (key, urge, reason)
         return urge, reason
 
     def _sanitize_tags(self, state: GameState, data: dict) -> tuple:

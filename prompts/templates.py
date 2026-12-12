@@ -226,20 +226,33 @@ JSONのみで返答（他の文字は不要）:
 
 
 def build_bid_prompt(player_id: str, state: GameState,
-                     since_my_last: float = 0.0, since_any: float = 0.0) -> str:
+                     since_my_last: float = 0.0, since_any: float = 0.0,
+                     objective: str = "", remaining: float | None = None) -> str:
     """発話タイミング用の『入札』プロンプト。
     今この瞬間にどれだけ発言したいかを 0〜10 で返させる（発言内容は作らない＝安価）。
     発言プロンプトと同じ接頭辞（ルール＋自分の情報＋議論ログ）を共有し、
-    プロンプトキャッシュが効くようにしてある。公平性のため各自の私的情報のみ。"""
+    プロンプトキャッシュが効くようにしてある。公平性のため各自の私的情報のみ。
+    objective を渡すと目的文を入れる。remaining（議論の残り秒数）を渡すと、
+    時間制の議論として残り時間・沈黙の長さを伝える（リアルタイム方式用）。
+    どちらも省略時は従来の文面のまま。"""
     others = [p for p in state.player_ids if p != player_id]
+    obj_block = _objective_block(objective)
+    clock = ""
+    if remaining is not None:
+        clock = f"\n議論の残り時間は約{max(0, int(remaining))}秒です。"
+        if state.discussion_log and since_any >= 3:
+            clock += f"最後の発言から約{int(since_any)}秒、誰も話していません。"
+        elif not state.discussion_log:
+            clock += "まだ誰も発言していません。"
+        clock += "\n"
     return f"""{_RULES}
 
 あなたはプレイヤー「{player_id}」。他プレイヤー: {others}
 {_own_info(player_id, state)}
-
+{obj_block}
 【これまでの議論】
 {_log_text(state, player_id)}
-
+{clock}
 いまは全員が自由に発言できる議論中です。あなたは「今この瞬間に発言したいか」だけを判断します。
 まだ発言内容は作りません。次を踏まえ『話したい度』を 0〜10 の数値で答えてください。
 - 直前に自分が疑われた/質問された → 高い（すぐ返したい）

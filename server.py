@@ -38,6 +38,11 @@ _NEUTRAL_POOL = [
     "かえで", "つむぎ", "あかり", "ゆうと", "いつき", "ののか", "はるき",
 ]
 
+# 議論中の発話タイミング。True＝LLM入札（LLM全員に話したい度を同時に聞き、重み付きくじ引きで
+# 話し手を決める。話し始めも LLM が決定。発言は話し方の指示＋目的のみ）。
+# False＝12/9の対人実験（実験14）と同じ旧方式（ヒューリスティック＋状況のひと言）。
+LLM_BID_TIMING = True
+
 # ── 実験モード（参加者ID→目標の自動割当） ──────────────────────────────────
 # experiment/assignments.json の participants を読み、進捗を data/experiment/progress.json に保存。
 # 参加者ID（例 S03）で入室したホストには、割当表の未実施の目標を自動設定し、
@@ -1211,6 +1216,7 @@ async def _run_game(room: Room):
         players=players,
         broadcast=room.broadcast,
         send_private=room.send_private,
+        llm_timing=LLM_BID_TIMING,
     )
     room.runner = runner
     # ゲームが走り出した＝ここから _active_exp_count に乗るので、開始予約は解除する
