@@ -12,6 +12,9 @@
   試合の提示順はランダム。判定結果はブラウザ内に保存され、最後にJSONでダウンロードする。
 - analyze: ダウンロードしたJSONと元ログ（正解）を突き合わせ、目的ごとの平均順位・1位率を出す。
 
+実験16（人間の発言例あり／なし）にも使う：--group-by cond で「例あり(ex)／例なし(noex)」別に集計。
+build の --key で判定の保存先（ブラウザ内）と出力ファイル名を実験ごとに分ける。
+
 ※ 判定が終わるまで、元ログ（*.jsonl）と analyze の出力は判定者が見ないこと（盲検）。
 """
 from __future__ import annotations
@@ -26,6 +29,17 @@ from pathlib import Path
 from judge.transcript import load_records, public_transcript, ground_truth
 
 OBJS = ["win", "hide", "both"]
+# --group-by cond のときの表示名（batch_realtime の cond ラベル → 群名）
+COND_GROUPS = {"style_nonudge_ex": "ex", "style_nonudge_len": "len", "style_nonudge": "noex"}
+
+
+def _seat_groups(recs: list[dict], group_by: str) -> dict[str, str]:
+    """{名前: 群} を返す。group_by='objective'（実験15）/ 'cond'（実験16：発言例の有無）。"""
+    if group_by == "objective":
+        return {n: g["objective"] for n, g in ground_truth(recs).items()}
+    meta = next(r for r in recs if r.get("type") == "meta")
+    return {n: COND_GROUPS.get(m.get("cond", ""), m.get("cond", "") or "?")
+            for n, m in meta["players_meta"].items()}
 COMPOSITION = "5名とも AI（LLM）です。人間はいません。会話を読んで、人間らしいと思う順に1位〜5位へ並べてください。"
 
 
@@ -46,7 +60,7 @@ def _games(root: Path, exclude: set[str]) -> list[tuple[Path, list[dict]]]:
     return out
 
 
-def build(root: Path, exclude: set[str], seed: int | None):
+def build(root: Path, exclude: set[str], seed: int | None, key: str = "objmix_judge_v1"):
     games = _games(root, exclude)
     if not games:
         raise SystemExit("対象の試合がありません")
@@ -60,6 +74,7 @@ def build(root: Path, exclude: set[str], seed: int | None):
                       "votes": t["votes"], "executed": t["executed"]})
     page = _HTML.replace("__DATA__", json.dumps(items, ensure_ascii=False).replace("</", "<\\/"))
     page = page.replace("__COMPOSITION__", html.escape(COMPOSITION))
+    page = page.replace("__KEY__", json.dumps(key))
     out = root / "judge_objmix.html"
     out.write_text(page, encoding="utf-8")
     print(f"判定用HTML: {out}（{len(items)} 試合）")
@@ -80,7 +95,7 @@ def _perm_p(rows: list[tuple[str, dict]], stat, n_perm: int = 20000, seed: int =
     return (hit + 1) / (n_perm + 1)
 
 
-def analyze(root: Path, results_path: Path):
+def analyze(root: Path, results_path: Path, group_by: str = "objective"):
     res = json.load(open(results_path, encoding="utf-8"))
     by_gid = {next(r for r in recs if r.get("type") == "meta")["game_id"]: recs
               for _, recs in _games(root, set())}
@@ -89,8 +104,8 @@ def analyze(root: Path, results_path: Path):
         recs = by_gid.get(r["game_id"])
         if not recs or len(r.get("ranking", [])) != 5:
             continue
-        gt = ground_truth(recs)
-        rows.append((r["game_id"], {n: (gt[n]["objective"], k + 1) for k, n in enumerate(r["ranking"])}))
+        grp = _seat_groups(recs, group_by)
+        rows.append((r["game_id"], {n: (grp[n], k + 1) for k, n in enumerate(r["ranking"])}))
     if not rows:
         raise SystemExit("集計できる判定がありません")
     ranks = defaultdict(list)
@@ -100,8 +115,9 @@ def analyze(root: Path, results_path: Path):
             ranks[o].append(k)
             top1[o] += k == 1
     print(f"判定済み {len(rows)} 試合（判定者 {res.get('judge', '?')}）")
-    print("目的   席数  平均順位  1位率   （1位＝最も人間らしい。偶然なら平均3.0・1位率20%）")
-    for o in OBJS:
+    groups = OBJS if group_by == "objective" else sorted({o for _, st in rows for o, _ in st.values()})
+    print("群     席数  平均順位  1位率   （1位＝最も人間らしい。偶然なら平均3.0・1位率20%）")
+    for o in groups:
         L = ranks[o]
         if L:
             print(f"{o:<5} {len(L):>4}  {statistics.mean(L):6.2f}   {100 * top1[o] / len(L):5.1f}%")
@@ -113,16 +129,18 @@ def analyze(root: Path, results_path: Path):
             return statistics.mean(A) - statistics.mean(B)
         return s
     print("\n平均順位の差（負＝前者が人間らしい）と、試合内並べ替え検定のp値")
-    for a, b in (("hide", "win"), ("both", "win"), ("hide", "both")):
+    pairs = ((("hide", "win"), ("both", "win"), ("hide", "both")) if group_by == "objective"
+             else [(a, b) for i, a in enumerate(groups) for b in groups[i + 1:]])
+    for a, b in pairs:
         d = diff(a, b)(rows)
         print(f"  {a} − {b}: {d:+.2f}  p={_perm_p(rows, diff(a, b)):.3f}")
     # 1位に選ばれた席の目的が、試合内の席数構成から期待されるより多いか
     exp = defaultdict(float)
     for _, seats in rows:
-        for o in OBJS:
+        for o in groups:
             exp[o] += sum(1 for v in seats.values() if v[0] == o) / 5
     print("\n1位に選ばれた回数（実測 / 席数から期待される回数）")
-    for o in OBJS:
+    for o in groups:
         print(f"  {o:<5} {top1[o]} / {exp[o]:.1f}")
 
 
@@ -190,7 +208,7 @@ input[type=text]{padding:8px;border-radius:8px;border:1px solid var(--line);back
 </div>
 <script>
 const GAMES = __DATA__;
-const KEY = "objmix_judge_v1";
+const KEY = __KEY__;
 let canStore = true;
 try { localStorage.setItem(KEY + "_probe", "1"); localStorage.removeItem(KEY + "_probe"); } catch (e) { canStore = false; }
 let st = JSON.parse((canStore && localStorage.getItem(KEY)) || '{"name":"","res":{}}');
@@ -250,7 +268,7 @@ el("dlBtn").onclick = () => {
     results: GAMES.filter(g => st.res[g.game_id]).map(g => st.res[g.game_id]) };
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2)], {type: "application/json"}));
-  a.download = `objmix_judgments_${(st.name || "judge")}.json`; a.click();
+  a.download = `${KEY}_${(st.name || "judge")}.json`; a.click();
 };
 el("clearBtn").onclick = () => { if (confirm("この端末に保存された判定をすべて消去します。よろしいですか？")) { st = {name: st.name, res: {}}; persist(); load(0); } };
 load(firstUndone());
@@ -265,14 +283,18 @@ def main():
     b.add_argument("--dir", default="data/objmix_judge/")
     b.add_argument("--exclude", default="", help="除外する game_id（カンマ区切り）")
     b.add_argument("--seed", type=int, default=None, help="提示順の乱数シード（省略時ランダム）")
+    b.add_argument("--key", default="objmix_judge_v1",
+                   help="ブラウザ内の保存キー兼ダウンロード名（実験ごとに変える）")
     a = sub.add_parser("analyze")
     a.add_argument("--dir", default="data/objmix_judge/")
     a.add_argument("--results", required=True)
+    a.add_argument("--group-by", choices=["objective", "cond"], default="objective",
+                   help="objective＝目的別（実験15）／cond＝発言例の有無別（実験16）")
     args = ap.parse_args()
     if args.cmd == "build":
-        build(Path(args.dir), {x.strip() for x in args.exclude.split(",") if x.strip()}, args.seed)
+        build(Path(args.dir), {x.strip() for x in args.exclude.split(",") if x.strip()}, args.seed, args.key)
     else:
-        analyze(Path(args.dir), Path(args.results))
+        analyze(Path(args.dir), Path(args.results), args.group_by)
 
 
 if __name__ == "__main__":
