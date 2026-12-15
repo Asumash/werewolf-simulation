@@ -24,6 +24,8 @@ dev/batch_run.py（同期ランナー）との違い:
 - --length-target N で数値の目安を「N字前後（最大2N字）」に変える（実験18。cond=style_nonudge_lenN）。
   --length-seats 5 と組み合わせれば全席同じ字数の試合になる。
 - --deal-seed S を渡すと、試合 g の名前と配役を S+g から決める（条件間で同じ配札を使い回す）。
+- --mimic-name NAME で、その名前の席だけ「周りの話し方（長さ・口調）をまねる」指示にする
+  （実験20。数値の目安と「短く」を外す。cond=style_nonudge_mimic）。長さ指示の席はほかの4席から選ぶ。
 - --model2 を渡すと、一部の席だけ別モデルにする（モデル比較）。席数は --model2-seats
   （例 2,3 なら試合ごとに交互）。例ありの席の選び方とは独立にランダム。
 - 1試合でLLMエラーが ABORT_THRESHOLD 件以上出たら中断（予算上限・障害の疑い）。
@@ -87,17 +89,25 @@ def build_players(model: str, objectives: list[str], cpu_only: bool,
                   examples: list[str] | None = None, n_example_seats: int = 0,
                   model2: str | None = None, n_model2_seats: int = 0,
                   length_modes: tuple[str, ...] = (), n_length_seats: int = 0,
-                  length_target: int | None = None, names: list[str] | None = None):
+                  length_target: int | None = None, names: list[str] | None = None,
+                  mimic_name: str | None = None):
     names = names or random.sample(NEUTRAL_POOL, 5)
+    mimic_i = names.index(mimic_name) if mimic_name else None
+    others = [i for i in range(5) if i != mimic_i]   # まねる席は長さ指示の席から外す
     ex_seats = set(random.sample(range(5), n_example_seats)) if examples else set()
     m2_seats = set(random.sample(range(5), n_model2_seats)) if model2 else set()
-    len_seats = set(random.sample(range(5), n_length_seats)) if length_modes else set()
+    len_seats = set(random.sample(others, n_length_seats)) if length_modes else set()
     base_model = model
     players = []
     for i, (name, obj) in enumerate(zip(names, objectives)):
         model = model2 if i in m2_seats else base_model
         if cpu_only:
             players.append(RuleBasedCP(name))
+        elif i == mimic_i:
+            # 実験20：数値の目安なしで、周りの話し方（長さ・口調）をまねる指示
+            players.append(AsyncLLMPlayer(name, model=model, style_only=True, drop_co_nudge=True,
+                                          objective=obj, cond="style_nonudge_mimic",
+                                          length_modes=("mimic",)))
         elif i in len_seats:
             # 実験17：長さを直接おさえる指示（それ以外は対人戦と同じ）
             players.append(AsyncLLMPlayer(name, model=model, style_only=True, drop_co_nudge=True,
@@ -170,10 +180,14 @@ def main():
                     help="長さ指示ありの席数。カンマ区切りなら試合ごとに順番に使う（既定 2,3＝交互）")
     ap.add_argument("--length-target", type=int, default=None,
                     help="数値の目安の字数N（N字前後・最大2N字）。--length-modes numeric と併用")
+    ap.add_argument("--mimic-name", default=None,
+                    help="この名前の席だけ『周りの話し方をまねる』指示にする（実験20。--deal-seed と併用）")
     ap.add_argument("--deal-seed", type=int, default=None,
                     help="名前と配役の乱数シード（試合gは seed+g）。条件間で同じ配札を使うため")
     args = ap.parse_args()
     length_modes = tuple(x.strip() for x in args.length_modes.split(",") if x.strip())
+    if args.mimic_name and args.deal_seed is None:
+        raise SystemExit("--mimic-name は --deal-seed と一緒に使ってください（名前を固定するため）")
     if "split" in length_modes:
         raise SystemExit("split は試合ではまだ使えません（複数投稿の仕組みが未実装）")
     len_counts = [int(x) for x in args.length_seats.split(",") if x.strip()]
@@ -195,7 +209,8 @@ def main():
           + (" / 旧方式（実験14）" if args.legacy_timing else " / LLM入札")
           + (f" / 発言例{len(examples)}件を {ex_counts} 席に" if examples else "")
           + (f" / {args.model2} を {m2_counts} 席に" if args.model2 else "")
-          + (f" / 長さ指示 {'+'.join(length_modes)} を {len_counts} 席に" if length_modes else ""))
+          + (f" / 長さ指示 {'+'.join(length_modes)} を {len_counts} 席に" if length_modes else "")
+          + (f" / まねる席 {args.mimic_name}" if args.mimic_name else ""))
 
     played = 0
     for g in range(args.games):
@@ -206,7 +221,8 @@ def main():
         names = (random.Random(args.deal_seed + g).sample(NEUTRAL_POOL, 5)
                  if args.deal_seed is not None else None)
         players = build_players(args.model, objectives, args.cpu_only, examples, n_ex,
-                                args.model2, n_m2, length_modes, n_len, args.length_target, names)
+                                args.model2, n_m2, length_modes, n_len, args.length_target, names,
+                                args.mimic_name)
         res = asyncio.run(run_one(players, args.seconds, args.out, not args.legacy_timing,
                                   None if args.deal_seed is None else 10_000 + args.deal_seed + g))
         played += 1
