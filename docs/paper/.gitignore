@@ -1,0 +1,6 @@
+# LaTeX の中間ファイル
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
