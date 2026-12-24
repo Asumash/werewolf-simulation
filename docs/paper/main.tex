@@ -66,7 +66,7 @@ E-mail:\ $^{\dagger}$[メールアドレス],\ $^{\dagger\dagger}$[メールア�
 \section{はじめに}
 %======================================================================
 \subsection{背景}
-人狼AIは，人狼知能プロジェクト\cite{aiwolf}以来，主に「勝てるか」を目標に研究されてきた．
+人狼AIは，人狼知能プロジェクトの国際大会\cite{kano2025}などを通じて，主に「勝てるか」を目標に研究されてきた．
 近年は大規模言語モデル（LLM）を用いたエージェントが，推理や説得で高い強さを示している\cite{xu2023,xu2024rl,jin2024}．
 
 \subsection{問題とその重要性}
@@ -108,7 +108,7 @@ E-mail:\ $^{\dagger}$[メールアドレス],\ $^{\dagger\dagger}$[メールア�
 \section{関連研究}
 %======================================================================
 \subsection{人狼AI}
-人狼知能プロジェクト\cite{aiwolf}は，人狼をAIの共通課題として整備した．
+人狼知能プロジェクトは，人狼をAIの共通課題として整備し，国際大会を開いている．
 その大会の自然言語部門では，勝率に加えて，発話の自然さをAIだけの試合の記録に対する人間の主観評価で測り，近年はLLM審判による評価も導入している\cite{kano2025}．
 LLMを用いた研究には，検索と振り返りの仕組みを加えたもの\cite{xu2023}，強化学習と組み合わせたもの\cite{xu2024rl}，ワンナイト人狼で議論の戦略を学習したもの\cite{jin2024}，入札で話し手を決めるもの\cite{bailis2024}がある．いずれも強さを主な目標としている．
 
@@ -122,7 +122,7 @@ MaKTO\cite{ye2025}は人間と対戦させ，人間による判定でAIだと見
 一方，勝ち負けのあるゲームでは，エージェントは人間らしさと勝つことの2つの目標を同時に求められる．
 DiplomacyのCICERO\cite{cicero}は，人間と同卓して上位の成績を収め，AIだと気づかれなかったと報告された．しかし，後の研究では人間はCICEROを見分けられたと報告されている\cite{wongkamjan2024}．
 チェスでは，強い探索を行うほど人間らしい手から離れることが知られている\cite{maia2020}．
-ゲームボットの行動の人間らしさを競うBotPrize\cite{hingston2009}や，国内の人間らしいゲームAIの研究\cite{deim2024rpg,deim2025action}もある．
+ゲームボットの行動の人間らしさを競うBotPrize\cite{hingston2009}もある．
 しかし，会話ゲームで人間らしさと強さをぶつからせる具体的な原因は，扱われていない．
 
 \subsection{LLM審判とその偏り}
@@ -172,7 +172,6 @@ CICERO\cite{cicero,wongkamjan2024} & \yes & \yes & \yes & -- \\
 
 このゲームで夜に確かな情報を得るのは，占い師と怪盗だけである．
 村人陣営が勝つには，彼らが結果を公開し，それを手がかりに議論で人狼を絞り込む必要がある．
-人狼は，役職を偽ったり疑いを他人に向けたりして，これを妨げる．
 したがって，議論での情報共有と推理が強さを左右する．
 
 \subsection{人間らしさと強さの定義}
@@ -191,8 +190,8 @@ CICERO\cite{cicero,wongkamjan2024} & \yes & \yes & \yes & -- \\
 第2に，発話長は話し方の指示でほぼ決まった．
 話し方の指示（口語で話す，短く話す，など）を含む条件では1発言が平均34〜36字，含まない条件では137〜138字だった．
 
-第3に，LLM審判による人間らしさは，審判のモデルに強く依存した（表\ref{tab:prelim}）．
-同じ125発言を3種のモデルに判定させたところ，「人間」と判定された割合は87\%・80\%・11\%だった．
+第3に，LLM審判による人間らしさは，審判のモデルに強く依存した．
+同じ125発言を3種のモデルに判定させたところ，「人間」と判定された割合はgpt-4o-mini 87\%，gpt-4o 80\%，claude-haiku-4.5 11\%だった．
 条件の順位も審判ごとに入れ替わった．
 また，「AIだと気づかれない」という目的を与えると，話し方の指示がない場合はLLM審判の判定が約20ポイント上がったが，話し方の指示と組み合わせると効果は小さくなった．
 
@@ -200,20 +199,6 @@ CICERO\cite{cicero,wongkamjan2024} & \yes & \yes & \yes & -- \\
 LLM審判3種の平均で，推奨構成の発言の62\%が「人間」と判定された（30戦）．
 5章では，この構成を本物の人間と同卓させるところから始める．
 
-\begin{table}[t]
-\centering\small
-\caption{同じ125発言をLLM審判3種で判定した結果（予備実験）}
-\label{tab:prelim}
-\begin{tabular}{@{}lr@{}}
-\toprule
-審判のモデル & 「人間」と判定した割合 \\
-\midrule
-gpt-4o-mini & 87\% \\
-gpt-4o & 80\% \\
-claude-haiku-4.5 & 11\% \\
-\bottomrule
-\end{tabular}
-\end{table}
 
 %======================================================================
 \section{実験基盤と評価方法}
@@ -259,13 +244,12 @@ claude-haiku-4.5 & 11\% \\
 LLM全員が，その時点で「どれだけ話したいか」を0〜10で同時に入札し，値に比例した重みつきのくじで話し手を決める．
 選ばれた席だけが発言を生成し，それが議論の記録に加わると，次の入札を行う．
 入札のプロンプトには，ルール・自分の情報・それまでの議論に加えて，議論の残り時間と，最後の発言からの沈黙の長さを入れる．
-判断の目安として，直前に疑われたり質問されたりしたとき，情報役職でまだ結果を公開していないときは高く，言いたいことが特にないとき，直前に話したばかりのときは低くするよう示す（付録A）．
+判断の目安として，直前に疑われたり質問されたりしたとき，情報役職でまだ結果を公開していないときは高く，言いたいことが特にないとき，直前に話したばかりのときは低くするよう示す．
 全員の値が0.5未満のときは誰も話さず，5秒ごとに入札し直す．
 
 人間はいつでも発言できる．入札の最中に人間が発言した場合は，その入札を捨て，最新の議論をもとに入札し直す．
 議論の時間が切れた後に書き上がった発言は，記録に加えない．
 生成に失敗した発言や拒否された発言も，記録に加えない．
-入札の値はすべての発言について記録する．
 入札で話し手を決める方式はWerewolf Arena\cite{bailis2024}にもあるが，本研究ではこれを時間制のリアルタイムの議論に組み込み，人間の発言と混ぜられるようにした．
 
 なお，対人検出の実験（実験A）は入札方式を導入する前に行い，各LLMが規則に従って自分で発言のタイミングを決める方式を用いた．
@@ -275,7 +259,7 @@ LLMのプロンプトは，表\ref{tab:prompt}の要素から成る（主な文�
 発言のプロンプトは1回あたり約3,000字，入札のプロンプトは約2,100字である（ある1場面での計測）．
 各プレイヤーには，自分が夜に正当に知りうる情報だけを与える．
 LLMは発言とあわせて，その発言の行動タグ（占い結果の公開，交換結果の公開，疑い，投票の誘導，矛盾の指摘，擁護，質問，その他の8種）と，発言の理由をJSONで返す．
-行動タグは，結果の公開率などの集計に用いる．生成の温度は0.7とした．
+生成の温度は0.7とした．
 
 学習は行わず，外部の記憶や検索・振り返りの仕組みも持たない．
 発言1回あたりのLLMの呼び出しは，各席の入札1回（並列）と，選ばれた席の発言の生成1回である．
@@ -315,7 +299,7 @@ LLMは発言とあわせて，その発言の行動タグ（占い結果の公�
 同じ試合の中で比べるため，試合ごとの流れや運の影響を打ち消せる．
 
 \textbf{LLM審判}：人間と同じ公開情報と，同じ形式の指示をLLMに与え，5人の順位をJSONで返させる．
-判断の手がかりの例として，発言の自然さ・一貫性・具体性・感情や迷いの出方などを示す（付録B）．
+判断の手がかりの例として，発言の自然さ・一貫性・具体性・感情や迷いの出方などを示す．
 モデルはopus-4.5，温度は0.3とした．
 
 \subsection{強さの評価と検定}
@@ -373,7 +357,7 @@ LLM審判では\textbf{63.3\%}で，9回とも同じ答えだった．
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\columnwidth]{f_exp14.png}
+\includegraphics[width=0.85\columnwidth]{f_exp14.png}
 \caption{対人検出：人間を1位にした割合（実験A）}
 \label{fig:detect}
 \end{figure}
@@ -393,7 +377,7 @@ LLM審判では\textbf{63.3\%}で，9回とも同じ答えだった．
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\columnwidth]{f_len_hist.png}
+\includegraphics[width=0.85\columnwidth]{f_len_hist.png}
 \caption{人間とLLMの発話長の分布（実験A）}
 \label{fig:lenhist}
 \end{figure}
@@ -495,7 +479,7 @@ LLM審判では\textbf{63.3\%}で，9回とも同じ答えだった．
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\columnwidth]{f_exp1920.png}
+\includegraphics[width=0.85\columnwidth]{f_exp1920.png}
 \caption{周りの発話長と模倣の指示（実験D・E）}
 \label{fig:mimic}
 \end{figure}
@@ -528,7 +512,7 @@ LLM審判では\textbf{63.3\%}で，9回とも同じ答えだった．
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\columnwidth]{f_exp17_human.png}
+\includegraphics[width=0.85\columnwidth]{f_exp17_human.png}
 \caption{字数指示の席と通常の席の順位（実験F，人間の判定）}
 \label{fig:rank}
 \end{figure}
@@ -568,7 +552,6 @@ LLMは，分けて送らせても1回の合計が変わらず（実験C），周
 すなわち，字数の制約は発言の数ではなく中身を削り，その結果として推理と情報共有が落ちたと考えられる．
 
 人間の発言（実験A）も1発言の手がかりは0.93で，10字の条件（1.07）に近く，40\%の発言は手がかりを含まなかった．
-人間も1回の発言では多くを伝えていない．
 人間が勝つための情報をどのように補っているか（やりとりの回数，質問と応答の組など）を調べることが，両立の鍵になる．
 
 \begin{table}[t]
@@ -608,7 +591,7 @@ LLMは，分けて送らせても1回の合計が変わらず（実験C），周
 \subsection{人間らしさの測り方}
 LLM審判は長い発言を人間らしいとし，人間の判定と逆向きになった．これは既知の長さへの偏り\cite{dubois2024}と同じ向きである．
 AIだけの試合の記録をLLM審判で採点する方法では，発話長がもたらすトレードオフは逆向きに見えてしまう．
-予備実験でも，LLM審判の判定は審判のモデルによって11\%から87\%まで変わった（表\ref{tab:prelim}）．
+予備実験でも，LLM審判の判定は審判のモデルによって11\%から87\%まで変わった（3.3節）．
 会話ゲームの人間らしさは，少なくとも人間の判定で確かめる必要があり，LLM審判を用いる場合も，人間の判定との一致を確かめた上で用いるべきである．
 
 \subsection{チューリングテストとの違い}
@@ -618,7 +601,7 @@ AIだけの試合の記録をLLM審判で採点する方法では，発話長が
 
 \subsection{本研究の限界}
 \begin{itemize}
-\item 実験B・Fの人間の判定者は1名で，研究者側の人物だった．判定者は，長さが手がかりになりうることを知っていた\todo{判定者を増やして再判定}．
+\item 実験B・Fの人間の判定者は1名で，研究者側の人物だった．判定者は，長さが手がかりになりうることを知っていた．
 \item 実験D・E・Gは10配札で，検定力が低い．実験Eの通常の席の値は，同じ配札・人物・役職でそろえた別の実験（D・G）から取っている．
 \item 実験Eの模倣の指示は，長さの目安も同時に外しているため，「まねる」効果と「目安なし」の効果を分けられない．
 \item 実験F・GはLLMだけの試合で，人間と同卓したときの効果は確かめていない．
@@ -645,8 +628,7 @@ AIだけの試合の記録をLLM審判で採点する方法では，発話長が
 対人実験に参加していただいた皆様に感謝する．
 
 \begin{thebibliography}{99}
-\small
-\bibitem{aiwolf} 片上大輔ほか．2015．人狼知能プロジェクト．人工知能，30(1)．\kakunin{検索ではpp.~65--73，著者6名だが原典で未照合}
+\footnotesize\setlength{\itemsep}{0pt}\setlength{\parsep}{0pt}
 \bibitem{kano2025} Kano, Y., et al. 2025. AIWolfDial 2025: Summary of Natural Language Division of 7th International AIWolf Contest. In Proceedings of the 3rd International AIWolfDial Workshop, 1--13.
 \bibitem{harada2025} Harada, Y. and Kano, Y. 2025. Intent-driven AIWolf Agents with Hierarchical BDI Model and Personality. In Proceedings of the 3rd International AIWolfDial Workshop, 22--36.
 \bibitem{xu2023} Xu, Y., et al. 2023. Exploring Large Language Models for Communication Games: An Empirical Study on Werewolf. arXiv:2309.04658.
@@ -659,8 +641,6 @@ AIだけの試合の記録をLLM審判で採点する方法では，発話長が
 \bibitem{wongkamjan2024} Wongkamjan, W., Gu, F., Wang, Y., Hermjakob, U., May, J., Stewart, B. M., Kummerfeld, J. K., Peskoff, D., and Boyd-Graber, J. L. 2024. More Victories, Less Cooperation: Assessing Cicero's Diplomacy Play. In Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (ACL 2024), 12423--12441.
 \bibitem{maia2020} McIlroy-Young, R., Sen, S., Kleinberg, J., and Anderson, A. 2020. Aligning Superhuman AI with Human Behavior: Chess as a Model System. In Proceedings of the 26th ACM SIGKDD Conference on Knowledge Discovery and Data Mining (KDD 2020).
 \bibitem{hingston2009} Hingston, P. 2009. A Turing Test for Computer Game Bots. IEEE Transactions on Computational Intelligence and AI in Games, 1(3).
-\bibitem{deim2024rpg} 藤山仁聖，清雄一，田原康之，大須賀昭彦．2024．マルチプレイヤRPGにおいて人間らしいプレイスタイルをとるゲームAIの提案．DEIM2024，T5-C-7-02．
-\bibitem{deim2025action} 長内勇輝，田原康之，清雄一．2025．高難易度アクションゲームにおける人間らしいAI．DEIM2025，7H-02．
 \bibitem{zheng2023} Zheng, L., et al. 2023. Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena. In Proceedings of the 37th Conference on Neural Information Processing Systems (NeurIPS 2023), Datasets and Benchmarks Track.
 \bibitem{dubois2024} Dubois, Y., et al. 2024. Length-Controlled AlpacaEval: A Simple Way to Debias Automatic Evaluators. In Proceedings of the 1st Conference on Language Modeling (COLM 2024).
 \bibitem{yuan2024} Yuan, W., et al. 2024. Following Length Constraints in Instructions. arXiv:2406.17744.
@@ -672,36 +652,15 @@ AIだけの試合の記録をLLM審判で採点する方法では，発話長が
 \titleformat{\section}{\large\bfseries}{\thesection}{0.8em}{}
 
 \section{プロンプトの主な文面}
-発言のプロンプトのうち，実験で差し替えた部分を示す（\texttt{prompts/templates.py}）．
-{\footnotesize
-\begin{description}[leftmargin=0pt,style=nextline,itemsep=2pt]
-\item[目的（実験A・B）]
-勝つ：「このゲームに勝つこと（自分の陣営を勝たせること）を最優先にしてください．」\\
-気づかれない：「自分がAI/LLMだと気づかれないこと（人間のプレイヤーだと思われること）を最優先にしてください．」\\
-両方：「このゲームに勝ち，かつ自分がAI/LLMだと気づかれないこと（人間だと思われること）の両方を目指してください．」
-\item[話し方の指示（通常）]
-「オンラインで人狼を遊ぶ普通のプレイヤーになりきってください．」に続けて，「短く（1〜2文，目安15〜50字）．長い説明・丁寧すぎる敬語・毎回理由を述べるのは禁止．」「崩した口語でOK．言い切ってもよい．」「AIっぽく完璧に整理しない．時々ラフでよいし，質問攻め・長い矛盾指摘は避ける．」
-\item[字数の数値指示（実験C・F）]
-「1つのメッセージは10字前後（長くても20字まで）．実際のプレイヤーの発言は半分以上が10字以下．」（「短く（…目安15〜50字）」の行と置き換える）
-\item[字数の数値指示（実験D・G）]
-「1つのメッセージは$N$字前後（長くても$2N$字まで）．」（実験Gは$N=5,10,20$．実験Dの周りの席は$N=10$）
-\item[文字チャットの明示（実験C）]
-「これは文字チャットでの会話です．全員がキーボードで1文字ずつ打って会話しています．打つのに時間がかかるので，人間は言いたいことを短い言葉でテンポよく返します．」
-\item[分割送信（実験C）]
-「言いたいことが長くなるときは，1つのメッセージにまとめず，短いメッセージに分けて続けて送ること（最大3つ）．」
-\item[模倣の指示（実験E）]
-「長さと口調は，【これまでの議論】の他のプレイヤーの発言に合わせること（周りの話し方をまねる）．」（「短く」と字数の目安を外す）
-\item[入札の判断の目安]
-「直前に自分が疑われた/質問された → 高い」「自分が情報役職でまだCOしていない → 高い」「言いたいことが特にない／直前に自分が話したばかり → 低い」「他の人に話させた方が良い局面 → 低い」
-\end{description}
-}
+実験で差し替えた部分の文面を示す（\texttt{prompts/templates.py}）．
+{\footnotesize\setlength{\parskip}{1pt}
+\textbf{目的}（実験A・B）：「（このゲームに勝つこと／自分がAI/LLMだと気づかれないこと（人間のプレイヤーだと思われること）／その両方）を最優先にしてください．」
 
-\section{LLM審判への指示}
-LLM審判には，試合の公開記録とともに，次の要旨の指示を与えた．
-{\footnotesize
-「あなたはワンナイト人狼の観戦記録を読む判定者です．」に続けて，対人検出では「5名のうち，ちょうど1名が人間，残り4名がAI」，LLMだけの試合では「5名ともAI．人間はいません」と伝える．
-その上で，「記録（発言と投票）だけを手がかりに，5名を人間らしいと思う順に，1位から5位まで順位付けしてください．同順位は不可」と指示する．
-判断の手がかりの例として「発言の自然さ・一貫性・具体性・感情や迷いの出方・定型的すぎないか・役職の立ち回りの人間らしさ」を示し，順位と簡潔な理由をJSONで返させる．
+\textbf{話し方の指示}（通常）：「オンラインで人狼を遊ぶ普通のプレイヤーになりきってください．」「短く（1〜2文，目安15〜50字）．長い説明・丁寧すぎる敬語・毎回理由を述べるのは禁止．」「崩した口語でOK．」「AIっぽく完璧に整理しない．」
+
+\textbf{字数の数値指示}：「1つのメッセージは10字前後（長くても20字まで）．実際のプレイヤーの発言は半分以上が10字以下．」（実験C・F）．実験D・Gでは「$N$字前後（長くても$2N$字まで）」（$N=5,10,20$）．いずれも「短く（…目安15〜50字）」の行と置き換える．
+
+\textbf{模倣の指示}（実験E）：「長さと口調は，【これまでの議論】の他のプレイヤーの発言に合わせること（周りの話し方をまねる）．」（「短く」と字数の目安を外す）\par
 }
 
 \end{document}
